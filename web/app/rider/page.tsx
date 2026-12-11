@@ -1,0 +1,419 @@
+'use client';
+
+import { useMemo, useState } from 'react';
+import {
+  CircleAlert,
+  Loader2,
+  MapPin,
+  Phone,
+  RefreshCw,
+  Truck,
+  X,
+} from 'lucide-react';
+
+import { AppShell } from '@/components/app-shell';
+import { AuthSplash } from '@/components/auth-splash';
+import { EmptyState } from '@/components/empty-state';
+import { ErrorState } from '@/components/error-state';
+import { ManifestSkeleton } from '@/components/manifest-skeleton';
+import { ManifestTable, type ManifestColumn } from '@/components/manifest-table';
+import { PageHeader } from '@/components/page-header';
+import { SectionHeading } from '@/components/section-heading';
+import { StatStrip } from '@/components/stat-strip';
+import { StatusBadge } from '@/components/status-badge';
+import { TrackingLink } from '@/components/tracking-link';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { useApiResource } from '@/hooks/use-api-resource';
+import { useAuthGuard } from '@/hooks/use-auth-guard';
+import { api, errorMessage } from '@/lib/api';
+import { formatMoney } from '@/lib/format';
+import {
+  parcelTrackingNo,
+  parcelZoneName,
+  RIDER_ACTION_LABEL,
+  RIDER_NOTE_ACTIONS,
+  RIDER_TRANSITIONS,
+  statusMeta,
+} from '@/lib/status';
+import type { AuthUser, Parcel, ParcelStatus, Zone } from '@/lib/types';
+
+interface NoteTarget {
+  parcel: Parcel;
+  status: ParcelStatus;
+}
+
+function actionVariant(status: ParcelStatus): 'default' | 'success' | 'outline' {
+  if (status === 'DELIVERED') return 'success';
+  if (status === 'FAILED' || status === 'RETURNED') return 'outline';
+  return 'default';
+}
+
+function RiderWorkspace() {
+  const parcels = useApiResource<Parcel[]>(api.listParcels, []);
+  const zones = useApiResource<Zone[]>(api.listZones, []);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [noteTarget, setNoteTarget] = useState<NoteTarget | null>(null);
+  const [note, setNote] = useState('');
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const stats = useMemo(() => {
+    const active = parcels.data.filter(
+      (parcel) => parcel.status === 'PICKED_UP' || parcel.status === 'OUT_FOR_DELIVERY',
+    ).length;
+    const delivered = parcels.data.filter((parcel) => parcel.status === 'DELIVERED').length;
+    const issues = parcels.data.filter(
+      (parcel) => parcel.status === 'FAILED' || parcel.status === 'RETURNED',
+    ).length;
+    return [
+      { label: 'Assigned stops', value: parcels.data.length, tone: 'default' as const },
+      { label: 'Active run', value: active, tone: 'route' as const },
+      { label: 'Delivered', value: delivered, tone: 'delivery' as const },
+      { label: 'Exceptions', value: issues, tone: 'signal' as const },
+    ];
+  }, [parcels.data]);
+
+  async function submitStatus(parcel: Parcel, status: ParcelStatus, noteText?: string) {
+    setBusyId(parcel.id);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const updated = await api.setParcelStatus(
+        parcel.id,
+        status,
+        noteText?.trim() || undefined,
+      );
+      parcels.setData((current) =>
+        current.map((item) => (item.id === parcel.id ? { ...item, ...updated } : item)),
+      );
+      setNoteTarget(null);
+      setNote('');
+      setNotice(
+        `${parcelTrackingNo(parcel)} updated to ${statusMeta(updated.status).label.toLowerCase()}.`,
+      );
+    } catch (cause) {
+      setActionError(errorMessage(cause));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  function startAction(parcel: Parcel, status: ParcelStatus) {
+    setActionError(null);
+    setNotice(null);
+    if (RIDER_NOTE_ACTIONS.includes(status)) {
+      setNoteTarget({ parcel, status });
+      setNote('');
+      return;
+    }
+    void submitStatus(parcel, status);
+  }
+
+  const columns: ManifestColumn<Parcel>[] = [
+    {
+      id: 'tracking',
+      header: 'Stop / waybill',
+      primary: true,
+      render: (parcel) => (
+        <div>
+          <TrackingLink parcel={parcel} />
+          <p className="mt-1 font-mono text-[9px] uppercase tracking-[0.1em] text-ink-muted">
+            {parcel.id.slice(0, 8)}
+          </p>
+        </div>
+      ),
+    },
+    {
+      id: 'receiver',
+      header: 'Receiver',
+      render: (parcel) => (
+        <div className="max-w-[250px]">
+          <p className="truncate font-medium text-ink">{parcel.receiverName}</p>
+          <p className="mt-0.5 flex items-start gap-1 text-[11px] leading-snug text-ink-muted">
+            <MapPin aria-hidden="true" className="mt-0.5 h-3 w-3 shrink-0" />
+            <span className="line-clamp-2">{parcel.receiverAddress}</span>
+          </p>
+          {parcel.receiverPhone && (
+            <a
+              href={`tel:${parcel.receiverPhone}`}
+              className="mt-1 inline-flex items-center gap-1 font-mono text-[10px] text-route hover:underline"
+            >
+              <Phone aria-hidden="true" className="h-3 w-3" />
+              {parcel.receiverPhone}
+            </a>
+          )}
+        </div>
+      ),
+    },
+    {
+      id: 'zone',
+      header: 'Zone',
+      render: (parcel) => (
+        <span className="text-[12px] text-ink-muted">{parcelZoneName(parcel, zones.data)}</span>
+      ),
+    },
+    {
+      id: 'cod',
+      header: 'Collect',
+      render: (parcel) => (
+        <span className="font-mono text-[12px] tabular-nums text-ink">
+          {formatMoney(parcel.codAmount)}
+        </span>
+      ),
+    },
+    {
+      id: 'status',
+      header: 'Status',
+      render: (parcel) => <StatusBadge status={parcel.status} />,
+    },
+  ];
+
+  const transitionsFor = (parcel: Parcel) => RIDER_TRANSITIONS[parcel.status] ?? [];
+
+  return (
+    <>
+      <PageHeader
+        eyebrow="Rider run / Assigned stops"
+        title="Today's run"
+        description="Work each stop in order. Only valid next actions are shown; failed attempts go back to dispatch for retry or return."
+        actions={
+          <Button variant="outline" size="sm" onClick={() => void parcels.reload()} disabled={parcels.loading}>
+            {parcels.loading ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+            Refresh run
+          </Button>
+        }
+      >
+        <StatStrip items={stats} className="mt-6" />
+      </PageHeader>
+
+      <div className="mt-8">
+        <SectionHeading
+          eyebrow="Route sheet"
+          title="Assigned parcels"
+          description={`${parcels.data.length} ${parcels.data.length === 1 ? 'stop' : 'stops'} on your current sheet.`}
+        />
+
+        <div className="mt-4 space-y-3">
+          {notice && (
+            <Alert variant="success" role="status">
+              <AlertDescription className="flex items-center justify-between gap-3">
+                <span>{notice}</span>
+                <button
+                  type="button"
+                  onClick={() => setNotice(null)}
+                  aria-label="Dismiss notice"
+                  className="text-ink-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-route"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </AlertDescription>
+            </Alert>
+          )}
+          {actionError && (
+            <Alert variant="destructive">
+              <CircleAlert />
+              <AlertTitle>Could not update status</AlertTitle>
+              <AlertDescription className="flex items-center justify-between gap-3">
+                <span>{actionError}</span>
+                <button
+                  type="button"
+                  onClick={() => setActionError(null)}
+                  aria-label="Dismiss error"
+                  className="text-destructive hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-route"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {zones.error && (
+            <Alert variant="warning">
+              <CircleAlert />
+              <AlertTitle>Zone names unavailable</AlertTitle>
+              <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
+                <span>{zones.error} Stops still load with their zone ID.</span>
+                <Button variant="outline" size="xs" onClick={() => void zones.reload()}>
+                  <RefreshCw />
+                  Retry zones
+                </Button>
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {noteTarget && (
+            <Card className="border-signal/30 bg-signal-soft/40">
+              <CardHeader className="pb-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <p className="eyebrow mb-1.5">Exception note</p>
+                    <CardTitle className="text-base">
+                      {RIDER_ACTION_LABEL[noteTarget.status]} &middot;{' '}
+                      <span className="font-mono text-sm">
+                        {parcelTrackingNo(noteTarget.parcel)}
+                      </span>
+                    </CardTitle>
+                  </div>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label="Close exception note"
+                    onClick={() => {
+                      setNoteTarget(null);
+                      setNote('');
+                    }}
+                  >
+                    <X />
+                  </Button>
+                </div>
+              </CardHeader>
+              <CardContent>
+                <form
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    if (!noteTarget) return;
+                    void submitStatus(noteTarget.parcel, noteTarget.status, note);
+                  }}
+                  className="space-y-3"
+                >
+                  <div className="space-y-1.5">
+                    <Label htmlFor="rider-note" className="field-label">
+                      Note (optional)
+                    </Label>
+                    <Input
+                      id="rider-note"
+                      value={note}
+                      onChange={(event) => setNote(event.target.value)}
+                      placeholder="Gate locked / receiver unavailable / refused"
+                      maxLength={240}
+                      disabled={busyId === noteTarget.parcel.id}
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-end gap-2 border-t border-dashed border-signal/25 pt-3">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        setNoteTarget(null);
+                        setNote('');
+                      }}
+                      disabled={busyId === noteTarget.parcel.id}
+                    >
+                      Cancel
+                    </Button>
+                    <Button
+                      type="submit"
+                      variant={noteTarget.status === 'FAILED' ? 'destructive' : 'secondary'}
+                      size="sm"
+                      disabled={busyId === noteTarget.parcel.id}
+                    >
+                      {busyId === noteTarget.parcel.id ? (
+                        <Loader2 className="animate-spin" />
+                      ) : null}
+                      Confirm {statusMeta(noteTarget.status).label.toLowerCase()}
+                    </Button>
+                  </div>
+                </form>
+              </CardContent>
+            </Card>
+          )}
+
+          {parcels.loading && parcels.data.length === 0 && <ManifestSkeleton rows={6} />}
+
+          {parcels.error && parcels.data.length === 0 && (
+            <ErrorState message={parcels.error} onRetry={() => void parcels.reload()} />
+          )}
+
+          {!parcels.loading && !parcels.error && parcels.data.length === 0 && (
+            <EmptyState
+              icon={<Truck />}
+              title="No stops on your run"
+              description="Parcels assigned to you by the dispatch desk will appear here. Refresh after an assignment."
+              action={
+                <Button variant="outline" size="sm" onClick={() => void parcels.reload()}>
+                  <RefreshCw />
+                  Refresh run
+                </Button>
+              }
+            />
+          )}
+
+          {parcels.data.length > 0 && (
+            <>
+              {parcels.error && (
+                <ErrorState
+                  compact
+                  title="Run refresh failed"
+                  message={parcels.error}
+                  onRetry={() => void parcels.reload()}
+                />
+              )}
+              <ManifestTable
+                rows={parcels.data}
+                columns={columns}
+                caption="Rider assigned parcel run sheet"
+                minWidthClass="min-w-[940px]"
+                renderActions={(parcel) => {
+                  const transitions = transitionsFor(parcel);
+                  if (transitions.length === 0) {
+                    return (
+                      <span className="font-mono text-[9px] uppercase tracking-[0.1em] text-ink-muted">
+                        Run closed
+                      </span>
+                    );
+                  }
+
+                  return (
+                    <div className="flex flex-wrap items-center justify-end gap-1.5">
+                      {transitions.map((status) => {
+                        const isNoteAction = RIDER_NOTE_ACTIONS.includes(status);
+                        return (
+                          <Button
+                            key={status}
+                            variant={actionVariant(status)}
+                            size="xs"
+                            disabled={busyId === parcel.id}
+                            onClick={() => startAction(parcel, status)}
+                            className={
+                              status === 'FAILED'
+                                ? 'border-signal/40 text-signal-dark hover:bg-signal-soft'
+                                : undefined
+                            }
+                          >
+                            {busyId === parcel.id && !isNoteAction ? (
+                              <Loader2 className="animate-spin" />
+                            ) : null}
+                            {RIDER_ACTION_LABEL[status] ?? statusMeta(status).label}
+                          </Button>
+                        );
+                      })}
+                    </div>
+                  );
+                }}
+              />
+            </>
+          )}
+        </div>
+      </div>
+    </>
+  );
+}
+
+export default function RiderPage() {
+  const { user, ready } = useAuthGuard('RIDER');
+
+  if (!ready || !user) {
+    return <AuthSplash label="Opening rider run" />;
+  }
+
+  return (
+    <AppShell user={user}>
+      <RiderWorkspace />
+    </AppShell>
+  );
+}

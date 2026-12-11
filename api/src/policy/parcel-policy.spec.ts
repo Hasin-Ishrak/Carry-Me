@@ -1,0 +1,266 @@
+import { db } from '../db/client';
+import { parcels } from '../db/schema';
+import {
+  can,
+  scopeFor,
+  type PolicyParcel,
+  type PolicyUser,
+  type RiderCandidate,
+} from './parcel-policy';
+
+const admin: PolicyUser = { id: 'admin-1', role: 'ADMIN' };
+const merchant1: PolicyUser = { id: 'merchant-1', role: 'MERCHANT' };
+const merchant2: PolicyUser = { id: 'merchant-2', role: 'MERCHANT' };
+const rider1: PolicyUser = { id: 'rider-1', role: 'RIDER' };
+const rider2: PolicyUser = { id: 'rider-2', role: 'RIDER' };
+
+const riderCandidate: RiderCandidate = {
+  id: 'rider-1',
+  role: 'RIDER',
+  zoneId: 'zone-1',
+};
+const otherZoneRider: RiderCandidate = {
+  id: 'rider-9',
+  role: 'RIDER',
+  zoneId: 'zone-2',
+};
+
+function parcel(overrides: Partial<PolicyParcel> = {}): PolicyParcel {
+  return {
+    id: 'parcel-1',
+    merchantId: 'merchant-1',
+    riderId: 'rider-1',
+    zoneId: 'zone-1',
+    status: 'PENDING',
+    ...overrides,
+  };
+}
+
+describe('parcel policy', () => {
+  describe('read', () => {
+    it('lets ADMIN read any parcel', () => {
+      expect(can(admin, { kind: 'read' }, parcel())).toBe(true);
+      expect(
+        can(admin, { kind: 'read' }, parcel({ merchantId: 'other', riderId: null })),
+      ).toBe(true);
+    });
+
+    it('lets MERCHANT read only their own parcels', () => {
+      expect(can(merchant1, { kind: 'read' }, parcel())).toBe(true);
+      expect(can(merchant2, { kind: 'read' }, parcel())).toBe(false);
+    });
+
+    it('lets RIDER read only assigned parcels', () => {
+      expect(can(rider1, { kind: 'read' }, parcel())).toBe(true);
+      expect(can(rider2, { kind: 'read' }, parcel())).toBe(false);
+      expect(can(rider2, { kind: 'read' }, parcel({ riderId: null }))).toBe(false);
+    });
+
+    it('keeps final parcels readable', () => {
+      expect(can(merchant1, { kind: 'read' }, parcel({ status: 'DELIVERED' }))).toBe(true);
+      expect(can(rider1, { kind: 'read' }, parcel({ status: 'RETURNED' }))).toBe(true);
+    });
+  });
+
+  describe('MERCHANT edit receiver', () => {
+    it('allows the owner while PENDING', () => {
+      expect(can(merchant1, { kind: 'editReceiver' }, parcel())).toBe(true);
+    });
+
+    it('rejects another merchant', () => {
+      expect(can(merchant2, { kind: 'editReceiver' }, parcel())).toBe(false);
+    });
+
+    it('rejects the owner after PENDING', () => {
+      for (const status of [
+        'PICKED_UP',
+        'OUT_FOR_DELIVERY',
+        'DELIVERED',
+        'FAILED',
+        'RETURNED',
+        'CANCELLED',
+      ] as const) {
+        expect(can(merchant1, { kind: 'editReceiver' }, parcel({ status }))).toBe(false);
+      }
+    });
+
+    it('rejects admins and riders', () => {
+      expect(can(admin, { kind: 'editReceiver' }, parcel())).toBe(false);
+      expect(can(rider1, { kind: 'editReceiver' }, parcel())).toBe(false);
+    });
+  });
+
+  describe('MERCHANT cancel', () => {
+    it('allows the owner while PENDING', () => {
+      expect(can(merchant1, { kind: 'cancel' }, parcel())).toBe(true);
+    });
+
+    it('rejects another merchant and non-pending parcels', () => {
+      expect(can(merchant2, { kind: 'cancel' }, parcel())).toBe(false);
+      expect(can(merchant1, { kind: 'cancel' }, parcel({ status: 'PICKED_UP' }))).toBe(false);
+    });
+
+    it('rejects admins and riders', () => {
+      expect(can(admin, { kind: 'cancel' }, parcel())).toBe(false);
+      expect(can(rider1, { kind: 'cancel' }, parcel())).toBe(false);
+    });
+  });
+
+  describe('RIDER changeStatus', () => {
+    it('allows valid rider transitions for an assigned parcel', () => {
+      expect(can(rider1, { kind: 'changeStatus', target: 'PICKED_UP' }, parcel())).toBe(
+        true,
+      );
+      expect(
+        can(
+          rider1,
+          { kind: 'changeStatus', target: 'OUT_FOR_DELIVERY' },
+          parcel({ status: 'PICKED_UP' }),
+        ),
+      ).toBe(true);
+      expect(
+        can(
+          rider1,
+          { kind: 'changeStatus', target: 'DELIVERED' },
+          parcel({ status: 'OUT_FOR_DELIVERY' }),
+        ),
+      ).toBe(true);
+      expect(
+        can(
+          rider1,
+          { kind: 'changeStatus', target: 'FAILED' },
+          parcel({ status: 'OUT_FOR_DELIVERY' }),
+        ),
+      ).toBe(true);
+    });
+
+    it('rejects FAILED -> OUT_FOR_DELIVERY for riders (scheduler only)', () => {
+      expect(
+        can(
+          rider1,
+          { kind: 'changeStatus', target: 'OUT_FOR_DELIVERY' },
+          parcel({ status: 'FAILED' }),
+        ),
+      ).toBe(false);
+    });
+
+    it('rejects RETURNED and CANCELLED as rider requests', () => {
+      expect(
+        can(
+          rider1,
+          { kind: 'changeStatus', target: 'RETURNED' },
+          parcel({ status: 'FAILED' }),
+        ),
+      ).toBe(false);
+      expect(
+        can(
+          rider1,
+          { kind: 'changeStatus', target: 'CANCELLED' },
+          parcel({ status: 'PENDING' }),
+        ),
+      ).toBe(false);
+    });
+
+    it('rejects invalid transitions', () => {
+      expect(
+        can(
+          rider1,
+          { kind: 'changeStatus', target: 'DELIVERED' },
+          parcel({ status: 'PENDING' }),
+        ),
+      ).toBe(false);
+      expect(
+        can(
+          rider1,
+          { kind: 'changeStatus', target: 'PICKED_UP' },
+          parcel({ status: 'PICKED_UP' }),
+        ),
+      ).toBe(false);
+    });
+
+    it('rejects unassigned riders, other roles and final statuses', () => {
+      expect(can(rider2, { kind: 'changeStatus', target: 'PICKED_UP' }, parcel())).toBe(
+        false,
+      );
+      expect(
+        can(merchant1, { kind: 'changeStatus', target: 'PICKED_UP' }, parcel()),
+      ).toBe(false);
+      expect(
+        can(admin, { kind: 'changeStatus', target: 'PICKED_UP' }, parcel()),
+      ).toBe(false);
+      expect(
+        can(
+          rider1,
+          { kind: 'changeStatus', target: 'RETURNED' },
+          parcel({ status: 'DELIVERED' }),
+        ),
+      ).toBe(false);
+    });
+  });
+
+  describe('ADMIN assign', () => {
+    it('allows a rider in the same zone on a non-final parcel', () => {
+      expect(
+        can(admin, { kind: 'assign', rider: riderCandidate }, parcel()),
+      ).toBe(true);
+    });
+
+    it('rejects a rider from another zone', () => {
+      expect(
+        can(admin, { kind: 'assign', rider: otherZoneRider }, parcel()),
+      ).toBe(false);
+    });
+
+    it('rejects a candidate who is not a rider', () => {
+      expect(
+        can(
+          admin,
+          { kind: 'assign', rider: { id: 'merchant-1', role: 'MERCHANT', zoneId: 'zone-1' } },
+          parcel(),
+        ),
+      ).toBe(false);
+    });
+
+    it('rejects final parcels and non-admin actors', () => {
+      expect(
+        can(admin, { kind: 'assign', rider: riderCandidate }, parcel({ status: 'DELIVERED' })),
+      ).toBe(false);
+      expect(
+        can(merchant1, { kind: 'assign', rider: riderCandidate }, parcel()),
+      ).toBe(false);
+    });
+  });
+
+  describe('final parcels cannot change', () => {
+    it.each(['DELIVERED', 'RETURNED', 'CANCELLED'] as const)(
+      'blocks every mutating action when %s',
+      (status) => {
+        const finalParcel = parcel({ status });
+        expect(can(merchant1, { kind: 'editReceiver' }, finalParcel)).toBe(false);
+        expect(can(merchant1, { kind: 'cancel' }, finalParcel)).toBe(false);
+        expect(can(rider1, { kind: 'changeStatus', target: 'OUT_FOR_DELIVERY' }, finalParcel)).toBe(
+          false,
+        );
+        expect(can(admin, { kind: 'assign', rider: riderCandidate }, finalParcel)).toBe(false);
+      },
+    );
+  });
+
+  describe('scopeFor', () => {
+    it('does not scope ADMIN', () => {
+      expect(scopeFor(admin)).toBeUndefined();
+    });
+
+    it('scopes MERCHANT by merchantId', () => {
+      const sql = db.select().from(parcels).where(scopeFor(merchant1)).toSQL();
+      expect(sql.sql).toContain('"parcels"."merchant_id"');
+      expect(sql.params).toContain('merchant-1');
+    });
+
+    it('scopes RIDER by riderId', () => {
+      const sql = db.select().from(parcels).where(scopeFor(rider1)).toSQL();
+      expect(sql.sql).toContain('"parcels"."rider_id"');
+      expect(sql.params).toContain('rider-1');
+    });
+  });
+});

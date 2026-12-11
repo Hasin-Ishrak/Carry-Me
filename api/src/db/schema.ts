@@ -1,0 +1,106 @@
+import {
+  boolean,
+  date,
+  index,
+  integer,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+} from 'drizzle-orm/pg-core';
+
+import type { ParcelStatus, Role } from '../common/domain';
+
+const timestamptz = (name: string) =>
+  timestamp(name, { withTimezone: true, mode: 'date' });
+
+export const zones = pgTable('zones', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  name: text('name').notNull(),
+});
+
+export const users = pgTable(
+  'users',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    name: text('name').notNull(),
+    email: text('email').notNull(),
+    passwordHash: text('password_hash').notNull(),
+    role: text('role').$type<Role>().notNull(),
+    zoneId: uuid('zone_id').references(() => zones.id, { onDelete: 'set null' }),
+    createdAt: timestamptz('created_at').notNull().defaultNow(),
+  },
+  (table) => [uniqueIndex('users_email_unique').on(table.email)],
+);
+
+export const parcels = pgTable(
+  'parcels',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    trackingNo: text('tracking_no').notNull(),
+    merchantId: uuid('merchant_id')
+      .notNull()
+      .references(() => users.id),
+    riderId: uuid('rider_id').references(() => users.id, { onDelete: 'set null' }),
+    zoneId: uuid('zone_id')
+      .notNull()
+      .references(() => zones.id),
+    receiverName: text('receiver_name').notNull(),
+    receiverPhone: text('receiver_phone').notNull(),
+    receiverAddress: text('receiver_address').notNull(),
+    codAmount: integer('cod_amount').notNull(),
+    status: text('status').$type<ParcelStatus>().notNull().default('PENDING'),
+    attempts: integer('attempts').notNull().default(0),
+    isDelayed: boolean('is_delayed').notNull().default(false),
+    createdAt: timestamptz('created_at').notNull().defaultNow(),
+    updatedAt: timestamptz('updated_at').notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('parcels_tracking_no_unique').on(table.trackingNo),
+    index('parcels_merchant_id_idx').on(table.merchantId),
+    index('parcels_rider_id_idx').on(table.riderId),
+    index('parcels_status_idx').on(table.status),
+  ],
+);
+
+export const parcelEvents = pgTable(
+  'parcel_events',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    parcelId: uuid('parcel_id')
+      .notNull()
+      .references(() => parcels.id, { onDelete: 'cascade' }),
+    status: text('status').$type<ParcelStatus>().notNull(),
+    actorId: uuid('actor_id').references(() => users.id, { onDelete: 'set null' }),
+    note: text('note'),
+    createdAt: timestamptz('created_at').notNull().defaultNow(),
+  },
+  (table) => [index('parcel_events_parcel_id_idx').on(table.parcelId)],
+);
+
+export const merchantDailySummaries = pgTable(
+  'merchant_daily_summaries',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    merchantId: uuid('merchant_id')
+      .notNull()
+      .references(() => users.id),
+    date: date('date', { mode: 'string' }).notNull(),
+    delivered: integer('delivered').notNull().default(0),
+    failed: integer('failed').notNull().default(0),
+    codCollected: integer('cod_collected').notNull().default(0),
+  },
+  (table) => [
+    uniqueIndex('merchant_daily_summaries_merchant_date_unique').on(
+      table.merchantId,
+      table.date,
+    ),
+  ],
+);
+
+export type Parcel = typeof parcels.$inferSelect;
+export type ParcelEvent = typeof parcelEvents.$inferSelect;
+export type User = typeof users.$inferSelect;
+export type Zone = typeof zones.$inferSelect;
+export type MerchantDailySummary = typeof merchantDailySummaries.$inferSelect;

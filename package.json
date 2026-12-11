@@ -1,0 +1,17 @@
+{
+  "name": "carry-me",
+  "version": "1.0.0",
+  "private": true,
+  "packageManager": "pnpm@12.21.0",
+  "scripts": {
+    "dev:api": "pnpm --filter @carry-me/api start:dev",
+    "dev:worker": "pnpm --filter @carry-me/api start:worker:dev",
+    "dev:web": "pnpm --filter @carry-me/web dev",
+    "build:api": "pnpm --filter @carry-me/api build",
+    "build:web": "pnpm --filter @carry-me/web build",
+    "db:generate": "pnpm --filter @carry-me/api db:generate",
+    "db:migrate": "pnpm --filter @carry-me/api db:migrate",
+    "db:seed": "pnpm --filter @carry-me/api db:seed",
+    "test": "pnpm --filter @carry-me/api test"
+  }
+}
