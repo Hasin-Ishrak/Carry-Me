@@ -1,10 +1,11 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Boxes, Check, CircleAlert, Clock, Eye, Loader2, RefreshCw, X } from 'lucide-react';
 
 import { AssignRider } from '@/components/admin/assign-rider';
 import { FailedIntake } from '@/components/admin/failed-intake';
+import { RegisterTable } from '@/components/admin/register-table';
 import { AppShell } from '@/components/app-shell';
 import { AuthSplash } from '@/components/auth-splash';
 import { EmptyState } from '@/components/empty-state';
@@ -31,6 +32,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useApiResource } from '@/hooks/use-api-resource';
 import { useAuthGuard } from '@/hooks/use-auth-guard';
 import { api, errorMessage } from '@/lib/api';
@@ -38,14 +40,50 @@ import { formatDateTime, formatDuration, formatMoney } from '@/lib/format';
 import {
   collectibleAmount,
   delayedFor,
+  failureReasonLabel,
   isDelayed,
   isTerminal,
   parcelTrackingNo,
   parcelZoneName,
   paymentLabel,
   paymentTypeOf,
+  statusMeta,
 } from '@/lib/status';
-import type { FailedIntakeJob, Parcel, User, Zone } from '@/lib/types';
+import type { FailedIntakeJob, Parcel, ParcelStatus, User, Zone } from '@/lib/types';
+
+type RegisterTab = 'active' | 'successful' | 'exceptions';
+
+const ACTIVE_STATUSES: ParcelStatus[] = [
+  'PENDING',
+  'APPROVED',
+  'PICKED_UP',
+  'OUT_FOR_DELIVERY',
+];
+const SUCCESS_STATUSES: ParcelStatus[] = ['DELIVERED'];
+const EXCEPTION_STATUSES: ParcelStatus[] = ['FAILED', 'RETURNED', 'CANCELLED'];
+const FRESH_WINDOW_MS = 2 * 60 * 60 * 1000;
+
+function parcelTime(parcel: Parcel): number {
+  const time = new Date(parcel.createdAt).getTime();
+  return Number.isFinite(time) ? time : 0;
+}
+
+function newestFirst(a: Parcel, b: Parcel): number {
+  return parcelTime(b) - parcelTime(a);
+}
+
+// Subtle accents: signal marks work that still needs a rider, route marks freight
+// booked in the last two hours. Both reads stack into a stronger signal stripe.
+function activeRowClassName(parcel: Parcel, now: number): string | undefined {
+  const unassigned = !parcel.riderId;
+  const age = now - parcelTime(parcel);
+  const fresh = age >= 0 && age <= FRESH_WINDOW_MS;
+
+  if (unassigned && fresh) return 'border-l-[3px] border-l-signal bg-signal/[0.08]';
+  if (unassigned) return 'border-l-2 border-l-signal bg-signal-soft/40';
+  if (fresh) return 'border-l-2 border-l-route bg-route/[0.05]';
+  return undefined;
+}
 
 function AdminWorkspace() {
   const parcels = useApiResource<Parcel[]>(api.listParcels, []);
@@ -58,16 +96,38 @@ function AdminWorkspace() {
   const [viewing, setViewing] = useState<Parcel | null>(null);
   const [approveTarget, setApproveTarget] = useState<Parcel | null>(null);
   const [approvingId, setApprovingId] = useState<string | null>(null);
+  const [registerTab, setRegisterTab] = useState<RegisterTab>('active');
+  const [failureReasons, setFailureReasons] = useState<
+    Record<string, { label: string; note: string | null }>
+  >({});
+  const requestedReasons = useRef<Set<string>>(new Set());
   const riders = useMemo(() => users.data.filter((user) => user.role === 'RIDER'), [users.data]);
 
   const now = Date.now();
-  const sortedParcels = useMemo(
+  const activeParcels = useMemo(
     () =>
-      [...parcels.data].sort((a, b) => {
-        const aTime = new Date(a.createdAt).getTime();
-        const bTime = new Date(b.createdAt).getTime();
-        return (Number.isFinite(bTime) ? bTime : 0) - (Number.isFinite(aTime) ? aTime : 0);
-      }),
+      parcels.data
+        .filter((parcel) => ACTIVE_STATUSES.includes(parcel.status))
+        .sort((a, b) => {
+          const aUnassigned = !a.riderId;
+          const bUnassigned = !b.riderId;
+          if (aUnassigned !== bUnassigned) return aUnassigned ? -1 : 1;
+          return newestFirst(a, b);
+        }),
+    [parcels.data],
+  );
+  const successfulParcels = useMemo(
+    () =>
+      parcels.data
+        .filter((parcel) => SUCCESS_STATUSES.includes(parcel.status))
+        .sort(newestFirst),
+    [parcels.data],
+  );
+  const exceptionParcels = useMemo(
+    () =>
+      parcels.data
+        .filter((parcel) => EXCEPTION_STATUSES.includes(parcel.status))
+        .sort(newestFirst),
     [parcels.data],
   );
   const delayed = useMemo(
@@ -77,6 +137,39 @@ function AdminWorkspace() {
         .sort((a, b) => delayedFor(b, Date.now()) - delayedFor(a, Date.now())),
     [parcels.data],
   );
+
+  // The register list has no failure reason on the parcel row. Pull the newest
+  // reason per failed waybill once (when the exceptions tab is opened) and cache
+  // it; cancelled/returned rows fall back to the status description.
+  useEffect(() => {
+    if (registerTab !== 'exceptions') return;
+
+    const missing = parcels.data
+      .filter((parcel) => parcel.status === 'FAILED' && !requestedReasons.current.has(parcel.id))
+      .map((parcel) => parcel.id);
+    if (missing.length === 0) return;
+
+    for (const id of missing) requestedReasons.current.add(id);
+
+    void Promise.allSettled(
+      missing.map(async (id) => ({
+        id,
+        failure: [...(await api.getParcelEvents(id))].reverse().find((event) => event.reasonCode),
+      })),
+    ).then((results) => {
+      setFailureReasons((current) => {
+        const next = { ...current };
+        for (const result of results) {
+          if (result.status !== 'fulfilled' || !result.value.failure?.reasonCode) continue;
+          next[result.value.id] = {
+            label: failureReasonLabel(result.value.failure.reasonCode),
+            note: result.value.failure.note?.trim() || null,
+          };
+        }
+        return next;
+      });
+    });
+  }, [parcels.data, registerTab]);
 
   const stats = useMemo(() => {
     const awaiting = parcels.data.filter((parcel) => parcel.status === 'PENDING').length;
@@ -145,7 +238,7 @@ function AdminWorkspace() {
     />
   );
 
-  const parcelColumns: ManifestColumn<Parcel>[] = [
+  const activeColumns: ManifestColumn<Parcel>[] = [
     {
       id: 'tracking',
       header: 'Waybill',
@@ -221,6 +314,135 @@ function AdminWorkspace() {
           </p>
         </div>
       ),
+    },
+    {
+      id: 'booked',
+      header: 'Booked',
+      render: (parcel) => (
+        <span className="whitespace-nowrap font-mono text-[10px] text-ink-muted">
+          {formatDateTime(parcel.createdAt)}
+        </span>
+      ),
+    },
+  ];
+
+  const successfulColumns: ManifestColumn<Parcel>[] = [
+    {
+      id: 'tracking',
+      header: 'Waybill',
+      primary: true,
+      render: (parcel) => (
+        <div>
+          <TrackingLink parcel={parcel} />
+          <p className="mt-1 font-mono text-[9px] uppercase tracking-[0.1em] text-ink-muted">
+            {parcel.id.slice(0, 8)}
+          </p>
+        </div>
+      ),
+    },
+    {
+      id: 'receiver',
+      header: 'Receiver',
+      mobileSpan: 2,
+      render: (parcel) => (
+        <div className="max-w-[240px]">
+          <p className="truncate font-medium text-ink-muted">{parcel.receiverName}</p>
+          <p
+            className="mt-0.5 line-clamp-1 text-[11px] leading-snug text-ink-muted/80"
+            title={parcel.receiverAddress}
+          >
+            {parcel.receiverAddress}
+          </p>
+        </div>
+      ),
+    },
+    {
+      id: 'zone',
+      header: 'Zone',
+      render: (parcel) => (
+        <span className="text-[12px] text-ink-muted">{parcelZoneName(parcel, zones.data)}</span>
+      ),
+    },
+    {
+      id: 'status',
+      header: 'Outcome',
+      render: (parcel) => (
+        <span className="font-mono text-[10px] uppercase tracking-[0.08em] text-ink-muted">
+          {statusMeta(parcel.status).label}
+        </span>
+      ),
+    },
+    {
+      id: 'cod',
+      header: 'Payment',
+      render: (parcel) => (
+        <span className="font-mono text-[12px] tabular-nums text-ink-muted">
+          {paymentTypeOf(parcel) === 'PREPAID'
+            ? 'Prepaid'
+            : formatMoney(collectibleAmount(parcel))}
+        </span>
+      ),
+    },
+    {
+      id: 'booked',
+      header: 'Booked',
+      render: (parcel) => (
+        <span className="whitespace-nowrap font-mono text-[10px] text-ink-muted">
+          {formatDateTime(parcel.createdAt)}
+        </span>
+      ),
+    },
+  ];
+
+  const exceptionColumns: ManifestColumn<Parcel>[] = [
+    {
+      id: 'tracking',
+      header: 'Waybill',
+      primary: true,
+      render: (parcel) => (
+        <div>
+          <TrackingLink parcel={parcel} />
+          <p className="mt-1 font-mono text-[9px] uppercase tracking-[0.1em] text-ink-muted">
+            {parcel.id.slice(0, 8)}
+          </p>
+        </div>
+      ),
+    },
+    {
+      id: 'receiver',
+      header: 'Receiver',
+      mobileSpan: 2,
+      render: (parcel) => (
+        <div className="max-w-[220px]">
+          <p className="truncate text-[12px] font-medium text-ink">{parcel.receiverName}</p>
+          <p className="mt-0.5 line-clamp-1 text-[10px] text-ink-muted">
+            {parcel.receiverAddress}
+          </p>
+        </div>
+      ),
+    },
+    {
+      id: 'status',
+      header: 'Status',
+      render: (parcel) => <StatusBadge status={parcel.status} />,
+    },
+    {
+      id: 'reason',
+      header: 'Reason',
+      mobileSpan: 2,
+      render: (parcel) => {
+        const reason = failureReasons[parcel.id];
+        return (
+          <div className="max-w-[260px]">
+            <p className="text-[12px] font-medium leading-snug text-signal-dark">
+              {reason?.label ?? statusMeta(parcel.status).label}
+            </p>
+            <p className="mt-0.5 line-clamp-1 text-[10px] leading-snug text-ink-muted">
+              {reason?.note ?? statusMeta(parcel.status).description}
+            </p>
+          </div>
+        );
+      },
     },
     {
       id: 'booked',
@@ -312,7 +534,7 @@ function AdminWorkspace() {
             id="all-parcels-heading"
             eyebrow="Manifest"
             title="Parcel register"
-            description="Assign open parcels to a rider rostered in the same zone. Final parcels are locked."
+            description="Active work, completed deliveries and exceptions sit in separate tabs. Assign open parcels to a rider rostered in the same zone; final parcels are locked."
             actions={<Badge variant="secondary">{parcels.data.length} total</Badge>}
           />
 
@@ -392,38 +614,140 @@ function AdminWorkspace() {
                     onRetry={() => void parcels.reload()}
                   />
                 )}
-                <ManifestTable
-                  rows={sortedParcels}
-                  columns={parcelColumns}
-                  caption="All network parcels with rider assignment"
-                  minWidthClass="min-w-[1220px]"
-                  renderActions={(parcel) => (
-                    <div className="flex flex-wrap items-center justify-end gap-1.5">
-                      {parcel.status === 'PENDING' && (
-                        <Button
-                          size="xs"
-                          onClick={() => setApproveTarget(parcel)}
-                          disabled={approvingId === parcel.id}
-                        >
-                          {approvingId === parcel.id ? (
-                            <Loader2 className="animate-spin" />
-                          ) : (
-                            <Check />
-                          )}
-                          Approve
-                        </Button>
-                      )}
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        onClick={() => setViewing(parcel)}
-                      >
-                        <Eye />
-                        View
-                      </Button>
-                    </div>
-                  )}
-                />
+
+                <Tabs
+                  value={registerTab}
+                  onValueChange={(value) => setRegisterTab(value as RegisterTab)}
+                  className="mt-5"
+                >
+                  <TabsList aria-label="Parcel register views">
+                    <TabsTrigger value="active">
+                      Active
+                      <span className="font-mono text-[9px] tabular-nums opacity-70">
+                        {activeParcels.length}
+                      </span>
+                    </TabsTrigger>
+                    <TabsTrigger value="successful">
+                      Successful
+                      <span className="font-mono text-[9px] tabular-nums opacity-70">
+                        {successfulParcels.length}
+                      </span>
+                    </TabsTrigger>
+                    <TabsTrigger value="exceptions">
+                      Exceptions
+                      <span className="font-mono text-[9px] tabular-nums opacity-70">
+                        {exceptionParcels.length}
+                      </span>
+                    </TabsTrigger>
+                  </TabsList>
+
+                  <TabsContent value="active">
+                    {activeParcels.length === 0 ? (
+                      <EmptyState
+                        compact
+                        icon={<Boxes />}
+                        title="No active parcels"
+                        description="Every consignment on the board is either delivered or closed. New intake will surface here."
+                      />
+                    ) : (
+                      <RegisterTable
+                        rows={activeParcels}
+                        columns={activeColumns}
+                        caption="Active parcels awaiting dispatch action"
+                        minWidthClass="min-w-[1220px]"
+                        rowClassName={(parcel) => activeRowClassName(parcel, now)}
+                        renderActions={(parcel) => (
+                          <div className="flex flex-wrap items-center justify-end gap-1.5">
+                            {parcel.status === 'PENDING' && (
+                              <Button
+                                size="xs"
+                                onClick={() => setApproveTarget(parcel)}
+                                disabled={approvingId === parcel.id}
+                              >
+                                {approvingId === parcel.id ? (
+                                  <Loader2 className="animate-spin" />
+                                ) : (
+                                  <Check />
+                                )}
+                                Approve
+                              </Button>
+                            )}
+                            <Button
+                              variant="outline"
+                              size="xs"
+                              onClick={() => setViewing(parcel)}
+                            >
+                              <Eye />
+                              View
+                            </Button>
+                          </div>
+                        )}
+                      />
+                    )}
+                  </TabsContent>
+
+                  <TabsContent value="successful">
+                    {successfulParcels.length === 0 ? (
+                      <EmptyState
+                        compact
+                        icon={<Check />}
+                        title="No delivered parcels yet"
+                        description="Completed deliveries land here once the rider closes the last mile."
+                      />
+                    ) : (
+                      <RegisterTable
+                        rows={successfulParcels}
+                        columns={successfulColumns}
+                        caption="Delivered parcels, newest first"
+                        minWidthClass="min-w-[1040px]"
+                        rowClassName={() => 'bg-fog/30 opacity-75'}
+                        renderActions={(parcel) => (
+                          <div className="flex flex-wrap items-center justify-end gap-1.5">
+                            <Button
+                              variant="outline"
+                              size="xs"
+                              onClick={() => setViewing(parcel)}
+                            >
+                              <Eye />
+                              View
+                            </Button>
+                          </div>
+                        )}
+                      />
+                    )}
+                  </TabsContent>
+
+                  <TabsContent value="exceptions">
+                    {exceptionParcels.length === 0 ? (
+                      <EmptyState
+                        compact
+                        icon={<CircleAlert />}
+                        title="No exceptions on the board"
+                        description="Failed attempts, returns and cancellations collect here for a human decision."
+                      />
+                    ) : (
+                      <RegisterTable
+                        rows={exceptionParcels}
+                        columns={exceptionColumns}
+                        caption="Parcels with a delivery exception, newest first"
+                        minWidthClass="min-w-[1040px]"
+                        rowClassName={() => 'border-l-2 border-l-signal bg-signal-soft/40'}
+                        renderActions={(parcel) => (
+                          <div className="flex flex-wrap items-center justify-end gap-1.5">
+                            <Button
+                              variant="outline"
+                              size="xs"
+                              onClick={() => setViewing(parcel)}
+                            >
+                              <Eye />
+                              View
+                            </Button>
+                          </div>
+                        )}
+                      />
+                    )}
+                  </TabsContent>
+                </Tabs>
               </>
             )}
           </div>

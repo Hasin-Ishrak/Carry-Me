@@ -1,7 +1,7 @@
 'use client';
 
-import Link from 'next/link';
-import { useCallback } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
+import { gsap } from 'gsap';
 import { MapPin, PackageSearch, RefreshCw, ScanLine } from 'lucide-react';
 
 import { EmptyState } from '@/components/empty-state';
@@ -13,6 +13,7 @@ import { StatusBadge } from '@/components/status-badge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useApiResource } from '@/hooks/use-api-resource';
+import { usePrefersReducedMotion } from '@/hooks/use-prefers-reduced-motion';
 import { api } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
 import { failureReasonLabel, statusMeta } from '@/lib/status';
@@ -20,11 +21,49 @@ import type { TrackInfo } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
 function Timeline({ data }: { data: TrackInfo }) {
+  const listRef = useRef<HTMLOListElement | null>(null);
+  const reduced = usePrefersReducedMotion();
   const events = [...(data.events ?? [])].sort((a, b) => {
     const aTime = new Date(a.createdAt).getTime();
     const bTime = new Date(b.createdAt).getTime();
     return (Number.isFinite(bTime) ? bTime : 0) - (Number.isFinite(aTime) ? aTime : 0);
   });
+
+  // Entrance stagger first, then settle the completed steps back into the page.
+  // Reduced motion keeps the static fade only.
+  useEffect(() => {
+    const root = listRef.current;
+    if (!root) return;
+
+    const rows = root.querySelectorAll<HTMLElement>('[data-timeline-row]');
+    if (rows.length === 0) return;
+
+    if (reduced) {
+      gsap.set(rows, { clearProps: 'opacity,transform' });
+      return;
+    }
+
+    const older = Array.from(rows).slice(1);
+    const ctx = gsap.context(() => {
+      gsap.fromTo(
+        rows,
+        { opacity: 0, y: 6 },
+        {
+          opacity: 1,
+          y: 0,
+          duration: 0.3,
+          ease: 'power2.out',
+          stagger: 0.04,
+          clearProps: 'transform',
+        },
+      );
+      if (older.length > 0) {
+        gsap.to(older, { opacity: 0.55, duration: 0.35, delay: 0.45, ease: 'power2.out' });
+      }
+    }, root);
+
+    return () => ctx.revert();
+  }, [reduced, events.length]);
 
   if (events.length === 0) {
     return (
@@ -45,12 +84,17 @@ function Timeline({ data }: { data: TrackInfo }) {
           {events.length} {events.length === 1 ? 'event' : 'events'} / newest first
         </span>
       </div>
-      <ol className="px-4 py-5 sm:px-5">
+      <ol ref={listRef} className="px-4 py-5 sm:px-5">
         {events.map((event, index) => {
           const meta = statusMeta(event.status);
           const isLast = index === events.length - 1;
+          const isOlder = index > 0;
           return (
-            <li key={`${event.createdAt}-${event.status}-${index}`} className="relative flex gap-4 pb-6 last:pb-0">
+            <li
+              key={`${event.createdAt}-${event.status}-${index}`}
+              data-timeline-row
+              className={cn('relative flex gap-4 pb-6 last:pb-0', isOlder && 'opacity-60')}
+            >
               <div className="relative flex w-4 shrink-0 flex-col items-center">
                 <span
                   className={cn(
@@ -67,7 +111,14 @@ function Timeline({ data }: { data: TrackInfo }) {
               </div>
               <div className="min-w-0 flex-1 pb-0.5">
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                  <p className="text-[13px] font-semibold text-ink">{meta.label}</p>
+                  <p
+                    className={cn(
+                      'text-[13px] font-semibold',
+                      isOlder ? 'text-ink-muted' : 'text-ink',
+                    )}
+                  >
+                    {meta.label}
+                  </p>
                   {index === 0 && (
                     <span className="font-mono text-[8px] uppercase tracking-[0.12em] text-route">
                       Latest
@@ -162,9 +213,6 @@ export function TrackView({ trackingNo }: { trackingNo: string }) {
               booked it.
             </p>
             <div className="mt-5 flex flex-wrap justify-center gap-2">
-              <Button asChild variant="outline" size="sm">
-                <Link href="/login">Operator sign in</Link>
-              </Button>
               <Button size="sm" onClick={() => void resource.reload()}>
                 <RefreshCw />
                 Try again
