@@ -127,6 +127,30 @@ export class IntakeWorker implements OnModuleDestroy {
       },
     );
 
+    this.worker.on('active', (job) => {
+      logEvent(this.logger, 'Queue', 'intake.active', 'QUEUE_INTAKE_ACTIVE', {
+        jobId: job.id ?? '',
+        job: job.name,
+        trackingNo: job.data.trackingNo,
+        attempt: job.attemptsMade + 1,
+      });
+    });
+
+    this.worker.on('stalled', (jobId, prev) => {
+      logWarnEvent(this.logger, 'Queue', 'intake.stalled', 'QUEUE_INTAKE_STALLED', {
+        jobId,
+        prev,
+        reason: 'job stalled',
+      });
+    });
+
+    this.worker.on('error', (error) => {
+      logErrorEvent(this.logger, 'Queue', 'intake.worker.error', 'QUEUE_INTAKE_WORKER_ERROR', {
+        queue: QUEUE_INTAKE,
+        reason: reasonOf(error),
+      });
+    });
+
     this.worker.on('failed', (job, error) => {
       if (!job) return;
       const attempts = job.opts.attempts ?? 1;

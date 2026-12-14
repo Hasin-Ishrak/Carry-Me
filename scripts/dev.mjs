@@ -73,18 +73,29 @@ function start(name, command, args, color) {
   const prefix = `\x1b[${color}m[${name}]\x1b[0m`;
   const pipe = (stream, target) => {
     let buffer = '';
+    const writeLine = (line) => target.write(`${prefix} ${line}\n`);
+    const flush = () => {
+      if (!buffer) return;
+      writeLine(buffer.replace(/\r$/, ''));
+      buffer = '';
+    };
     stream.on('data', (chunk) => {
       buffer += chunk.toString();
       const lines = buffer.split(/\r?\n/);
       buffer = lines.pop() ?? '';
-      for (const line of lines) target.write(`${prefix} ${line}\n`);
+      for (const line of lines) writeLine(line.replace(/\r$/, ''));
     });
+    stream.on('end', flush);
+    stream.on('close', flush);
+    return flush;
   };
 
-  pipe(child.stdout, process.stdout);
-  pipe(child.stderr, process.stderr);
+  const flushStdout = pipe(child.stdout, process.stdout);
+  const flushStderr = pipe(child.stderr, process.stderr);
 
   child.on('exit', (code) => {
+    flushStdout();
+    flushStderr();
     if (shuttingDown) return;
     log(`${name} stopped with code ${code ?? 0}. Shutting the dev stack down.`);
     shutdown(code ?? 0);
@@ -160,6 +171,7 @@ async function main() {
   start('web', 'pnpm', ['--filter', '@carry-me/web', 'dev'], '35');
 
   log('Carry Me is starting: web http://localhost:3000  api http://localhost:3001');
+  log('All API, worker, web, Redis, queue, and cron logs stream here with [api] [worker] [web] prefixes. Grep for code= tokens such as REDIS_, QUEUE_, CRON_.');
   log('Press Ctrl+C to stop everything.');
 }
 

@@ -3,7 +3,7 @@ import { Worker } from 'bullmq';
 import type Redis from 'ioredis';
 
 import { AttachmentsService } from '../attachments/attachments.service';
-import { logErrorEvent, logEvent, reasonOf } from '../common/log';
+import { logErrorEvent, logEvent, logWarnEvent, reasonOf } from '../common/log';
 import { RedisService } from '../redis/redis.service';
 import {
   JOB_ATTACHMENT_FINALIZE,
@@ -41,6 +41,42 @@ export class AttachmentWorker implements OnModuleDestroy {
         concurrency: 5,
       },
     );
+
+    this.worker.on('active', (job) => {
+      logEvent(this.logger, 'Queue', 'attachment.active', 'QUEUE_ATTACHMENT_ACTIVE', {
+        jobId: job.id ?? '',
+        job: job.name,
+        attachmentId: job.data.attachmentId,
+        parcelId: job.data.parcelId,
+      });
+    });
+
+    this.worker.on('stalled', (jobId, prev) => {
+      logWarnEvent(
+        this.logger,
+        'Queue',
+        'attachment.stalled',
+        'QUEUE_ATTACHMENT_STALLED',
+        {
+          jobId,
+          prev,
+          reason: 'job stalled',
+        },
+      );
+    });
+
+    this.worker.on('error', (error) => {
+      logErrorEvent(
+        this.logger,
+        'Queue',
+        'attachment.worker.error',
+        'QUEUE_ATTACHMENT_WORKER_ERROR',
+        {
+          queue: QUEUE_ATTACHMENT,
+          reason: reasonOf(error),
+        },
+      );
+    });
 
     this.worker.on('failed', async (job, error) => {
       if (!job) return;

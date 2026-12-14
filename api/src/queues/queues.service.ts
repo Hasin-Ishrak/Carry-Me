@@ -2,7 +2,7 @@ import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { Queue } from 'bullmq';
 import type Redis from 'ioredis';
 
-import { logEvent, reasonOf } from '../common/log';
+import { logErrorEvent, logEvent, reasonOf } from '../common/log';
 import { nextLocalTenAm, hoursFromNow } from '../common/time';
 import { RedisService } from '../redis/redis.service';
 import {
@@ -64,6 +64,16 @@ export class QueuesService implements OnModuleDestroy {
     this.attachmentQueue = new Queue<AttachmentJobData>(QUEUE_ATTACHMENT, {
       connection: this.attachmentConnection,
     });
+
+    const logQueueError = (queue: string) => (error: unknown) => {
+      logErrorEvent(this.logger, 'Queue', 'queue.error', 'QUEUE_ERROR', {
+        queue,
+        reason: reasonOf(error),
+      });
+    };
+    this.intakeQueue.on('error', logQueueError(QUEUE_INTAKE));
+    this.scheduleQueue.on('error', logQueueError(QUEUE_SCHEDULE));
+    this.attachmentQueue.on('error', logQueueError(QUEUE_ATTACHMENT));
   }
 
   async enqueueIntake(

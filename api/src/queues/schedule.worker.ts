@@ -154,6 +154,29 @@ export class ScheduleWorker implements OnModuleDestroy {
       },
     );
 
+    this.worker.on('active', (job) => {
+      logEvent(this.logger, 'Queue', 'scheduler.active', 'QUEUE_SCHEDULE_ACTIVE', {
+        jobId: job.id ?? '',
+        job: job.name,
+        parcelId: job.data.parcelId,
+      });
+    });
+
+    this.worker.on('stalled', (jobId, prev) => {
+      logWarnEvent(this.logger, 'Queue', 'scheduler.stalled', 'QUEUE_SCHEDULE_STALLED', {
+        jobId,
+        prev,
+        reason: 'job stalled',
+      });
+    });
+
+    this.worker.on('error', (error) => {
+      logErrorEvent(this.logger, 'Queue', 'scheduler.worker.error', 'QUEUE_SCHEDULE_WORKER_ERROR', {
+        queue: QUEUE_SCHEDULE,
+        reason: reasonOf(error),
+      });
+    });
+
     this.worker.on('failed', (job, error) => {
       if (!job) return;
       logErrorEvent(this.logger, 'Queue', 'job.failed', 'QUEUE_SCHEDULE_JOB_FAILED', {
