@@ -2,6 +2,7 @@ import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { asc, eq } from 'drizzle-orm';
 
 import type { FailureReason, ParcelStatus } from '../common/domain';
+import { logEvent, logWarnEvent, reasonOf } from '../common/log';
 import { db } from '../db/client';
 import { parcelEvents, parcels } from '../db/schema';
 import { RedisService } from '../redis/redis.service';
@@ -25,13 +26,25 @@ export class TrackService {
     // CONCEPT: Redis - 60 second public tracking cache applied after rate limiting.
     try {
       const cached = await this.redis.client.get(cacheKey);
-      if (cached) return JSON.parse(cached) as unknown;
+      if (cached) {
+        logEvent(this.logger, 'Redis', 'cache.hit', 'REDIS_CACHE_HIT', { key: cacheKey });
+        return JSON.parse(cached) as unknown;
+      }
+      logEvent(this.logger, 'Redis', 'cache.miss', 'REDIS_CACHE_MISS', { key: cacheKey });
     } catch (error) {
-      this.logger.warn(`Tracking cache read failed: ${String(error)}`);
+      logWarnEvent(this.logger, 'Redis', 'cache.read.failed', 'REDIS_CACHE_READ_FAILED', {
+        key: cacheKey,
+        reason: reasonOf(error),
+      });
     }
 
     const [parcel] = await db
-      .select({ id: parcels.id, trackingNo: parcels.trackingNo, status: parcels.status })
+      .select({
+        id: parcels.id,
+        trackingNo: parcels.trackingNo,
+        status: parcels.status,
+        area: parcels.area,
+      })
       .from(parcels)
       .where(eq(parcels.trackingNo, trackingNo))
       .limit(1);
@@ -53,6 +66,7 @@ export class TrackService {
     const payload = {
       trackingNo: parcel.trackingNo,
       status: parcel.status,
+      area: parcel.area,
       timeline,
       // `events` mirrors `timeline` for clients that use the shorter name.
       events: timeline,
@@ -60,8 +74,15 @@ export class TrackService {
 
     try {
       await this.redis.client.set(cacheKey, JSON.stringify(payload), 'EX', 60);
+      logEvent(this.logger, 'Redis', 'cache.set', 'REDIS_CACHE_SET', {
+        key: cacheKey,
+        ttlSeconds: 60,
+      });
     } catch (error) {
-      this.logger.warn(`Tracking cache write failed: ${String(error)}`);
+      logWarnEvent(this.logger, 'Redis', 'cache.write.failed', 'REDIS_CACHE_WRITE_FAILED', {
+        key: cacheKey,
+        reason: reasonOf(error),
+      });
     }
 
     return payload;

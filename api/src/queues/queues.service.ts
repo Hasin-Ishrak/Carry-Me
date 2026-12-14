@@ -2,18 +2,23 @@ import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { Queue } from 'bullmq';
 import type Redis from 'ioredis';
 
+import { logEvent, reasonOf } from '../common/log';
 import { nextLocalTenAm, hoursFromNow } from '../common/time';
 import { RedisService } from '../redis/redis.service';
 import {
+  JOB_ATTACHMENT_FINALIZE,
   JOB_AUTO_CANCEL,
   JOB_INTAKE,
   JOB_RETRY_DELIVERY,
+  QUEUE_ATTACHMENT,
   QUEUE_INTAKE,
   QUEUE_SCHEDULE,
+  attachmentJobId,
   autoCancelJobId,
   envNumber,
   intakeJobId,
   retryDeliveryJobId,
+  type AttachmentJobData,
   type IntakeJobData,
   type ScheduleJobData,
 } from './queue.constants';
@@ -23,20 +28,26 @@ export class QueuesService implements OnModuleDestroy {
   private readonly logger = new Logger(QueuesService.name);
   private readonly intakeConnection: Redis;
   private readonly scheduleConnection: Redis;
+  private readonly attachmentConnection: Redis;
 
   // CONCEPT: Message queue - API producers only. Consumers live in the worker entrypoint.
   private readonly intakeQueue: Queue<IntakeJobData>;
   private readonly scheduleQueue: Queue<ScheduleJobData>;
+  private readonly attachmentQueue: Queue<AttachmentJobData>;
 
   constructor(redis: RedisService) {
     this.intakeConnection = redis.createBullConnection();
     this.scheduleConnection = redis.createBullConnection();
+    this.attachmentConnection = redis.createBullConnection();
 
     this.intakeQueue = new Queue<IntakeJobData>(QUEUE_INTAKE, {
       connection: this.intakeConnection,
     });
     this.scheduleQueue = new Queue<ScheduleJobData>(QUEUE_SCHEDULE, {
       connection: this.scheduleConnection,
+    });
+    this.attachmentQueue = new Queue<AttachmentJobData>(QUEUE_ATTACHMENT, {
+      connection: this.attachmentConnection,
     });
   }
 
@@ -45,51 +56,108 @@ export class QueuesService implements OnModuleDestroy {
     releaseAt: Date,
   ): Promise<void> {
     const delay = Math.max(0, releaseAt.getTime() - Date.now());
-    await this.intakeQueue.addBulk(
-      jobs.map((data) => ({
-        name: JOB_INTAKE,
-        data,
-        opts: {
-          jobId: intakeJobId(data.trackingNo),
-          delay,
+    try {
+      await this.intakeQueue.addBulk(
+        jobs.map((data) => ({
+          name: JOB_INTAKE,
+          data,
+          opts: {
+            jobId: intakeJobId(data.trackingNo),
+            delay,
+            attempts: 3,
+            backoff: { type: 'exponential', delay: 2000 },
+            removeOnComplete: true,
+          },
+        })),
+      );
+    } catch (error) {
+      logEvent(this.logger, 'Queue', 'intake.enqueue.failed', 'QUEUE_INTAKE_ENQUEUE_FAILED', {
+        jobs: jobs.length,
+        reason: reasonOf(error),
+      });
+      throw error;
+    }
+
+    logEvent(this.logger, 'Queue', 'intake.enqueued', 'QUEUE_INTAKE_ADDED', {
+      jobs: jobs.length,
+      queue: QUEUE_INTAKE,
+      releaseAt: releaseAt.toISOString(),
+      delayMs: delay,
+    });
+  }
+
+  async enqueueAttachment(attachmentId: string, parcelId: string): Promise<void> {
+    try {
+      await this.attachmentQueue.add(
+        JOB_ATTACHMENT_FINALIZE,
+        { attachmentId, parcelId },
+        {
+          jobId: attachmentJobId(attachmentId),
           attempts: 3,
           backoff: { type: 'exponential', delay: 2000 },
           removeOnComplete: true,
+          removeOnFail: false,
         },
-      })),
-    );
-    this.logger.log(`Queued ${jobs.length} intake job(s) for ${releaseAt.toISOString()}`);
+      );
+    } catch (error) {
+      logEvent(this.logger, 'Queue', 'attachment.enqueue.failed', 'QUEUE_ATTACHMENT_ENQUEUE_FAILED', {
+        attachmentId,
+        parcelId,
+        reason: reasonOf(error),
+      });
+      throw error;
+    }
+
+    logEvent(this.logger, 'Queue', 'attachment.enqueued', 'QUEUE_ATTACHMENT_ADDED', {
+      queue: QUEUE_ATTACHMENT,
+      attachmentId,
+      parcelId,
+    });
   }
 
   /** CONCEPT: Scheduler - fixed job id, fires once if the parcel is still uncollected. */
   async schedulePickupTimeout(parcelId: string): Promise<void> {
     const hours = envNumber('PICKUP_TIMEOUT_HOURS', 48);
+    const delay = Math.max(0, hoursFromNow(hours).getTime() - Date.now());
     await this.scheduleQueue.add(
       JOB_AUTO_CANCEL,
       { parcelId },
       {
         jobId: autoCancelJobId(parcelId),
-        delay: Math.max(0, hoursFromNow(hours).getTime() - Date.now()),
+        delay,
         removeOnComplete: true,
         removeOnFail: true,
       },
     );
+    logEvent(this.logger, 'Queue', 'scheduler.added', 'QUEUE_SCHEDULE_ADDED', {
+      queue: QUEUE_SCHEDULE,
+      job: JOB_AUTO_CANCEL,
+      parcelId,
+      delayMs: delay,
+    });
   }
 
   /** CONCEPT: Scheduler - the retry attempt runs at 10:00 local time the next day. */
   async scheduleRetryDelivery(parcelId: string): Promise<void> {
     const releaseAt = nextLocalTenAm();
+    const delay = Math.max(0, releaseAt.getTime() - Date.now());
     await this.scheduleQueue.add(
       JOB_RETRY_DELIVERY,
       { parcelId },
       {
         jobId: retryDeliveryJobId(parcelId),
-        delay: Math.max(0, releaseAt.getTime() - Date.now()),
+        delay,
         removeOnComplete: true,
         removeOnFail: true,
       },
     );
-    this.logger.log(`Retry delivery for ${parcelId} scheduled at ${releaseAt.toISOString()}`);
+    logEvent(this.logger, 'Queue', 'scheduler.added', 'QUEUE_SCHEDULE_ADDED', {
+      queue: QUEUE_SCHEDULE,
+      job: JOB_RETRY_DELIVERY,
+      parcelId,
+      delayMs: delay,
+      releaseAt: releaseAt.toISOString(),
+    });
   }
 
   async getFailedIntakeJobs() {
@@ -104,8 +172,13 @@ export class QueuesService implements OnModuleDestroy {
   }
 
   async onModuleDestroy(): Promise<void> {
-    await Promise.allSettled([this.intakeQueue.close(), this.scheduleQueue.close()]);
+    await Promise.allSettled([
+      this.intakeQueue.close(),
+      this.scheduleQueue.close(),
+      this.attachmentQueue.close(),
+    ]);
     this.intakeConnection.disconnect();
     this.scheduleConnection.disconnect();
+    this.attachmentConnection.disconnect();
   }
 }

@@ -1,8 +1,6 @@
-import { Transform, Type } from 'class-transformer';
+import { Transform, plainToInstance } from 'class-transformer';
 import {
-  ArrayMaxSize,
-  ArrayMinSize,
-  IsArray,
+  IsDefined,
   IsIn,
   IsInt,
   IsNotEmpty,
@@ -11,8 +9,9 @@ import {
   IsUUID,
   MaxLength,
   Min,
-  ValidateNested,
+  validateSync,
 } from 'class-validator';
+import { BadRequestException } from '@nestjs/common';
 
 import {
   FAILURE_REASON_CODES,
@@ -22,27 +21,36 @@ import {
   type PaymentType,
 } from '../../common/domain';
 
+const trim = ({ value }: { value: unknown }) =>
+  typeof value === 'string' ? value.trim() : value;
+
 export class BulkParcelRowDto {
   @IsUUID()
   zoneId!: string;
 
-  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @Transform(trim)
   @IsString()
   @IsNotEmpty()
   @MaxLength(160)
   receiverName!: string;
 
-  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @Transform(trim)
   @IsString()
   @IsNotEmpty()
   @MaxLength(40)
   receiverPhone!: string;
 
-  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @Transform(trim)
   @IsString()
   @IsNotEmpty()
   @MaxLength(500)
   receiverAddress!: string;
+
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(120)
+  area?: string;
 
   @IsOptional()
   @IsIn(['COD', 'PREPAID'])
@@ -54,35 +62,90 @@ export class BulkParcelRowDto {
 }
 
 export class BulkParcelsDto {
-  @IsArray()
-  @ArrayMinSize(1)
-  @ArrayMaxSize(50)
-  @ValidateNested({ each: true })
-  @Type(() => BulkParcelRowDto)
-  parcels!: BulkParcelRowDto[];
+  @IsDefined()
+  parcels!: string | BulkParcelRowDto[];
+}
+
+/**
+ * Multipart bodies deliver `parcels` as a JSON string, JSON bodies deliver an
+ * array. Both are validated row by row here so one endpoint accepts either.
+ */
+export function parseBulkParcels(input: string | BulkParcelRowDto[]): BulkParcelRowDto[] {
+  let raw: unknown = input;
+  if (typeof raw === 'string') {
+    // Strips a UTF-8 BOM some form encoders add before the JSON body.
+    const text = raw.replace(/^\uFEFF/, '').trim();
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      throw new BadRequestException('parcels must be a valid JSON array');
+    }
+  }
+  if (!Array.isArray(raw)) {
+    throw new BadRequestException('parcels must be an array');
+  }
+  if (raw.length < 1) {
+    throw new BadRequestException('Add at least one parcel');
+  }
+  if (raw.length > 50) {
+    throw new BadRequestException('A batch can hold at most 50 parcels');
+  }
+
+  return raw.map((item, index) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new BadRequestException(`Parcel ${index + 1} must be an object`);
+    }
+    const row = plainToInstance(BulkParcelRowDto, item);
+    const errors = validateSync(row, {
+      whitelist: true,
+      forbidNonWhitelisted: true,
+    });
+    if (errors.length > 0) {
+      const detail = errors
+        .flatMap((error) => Object.values(error.constraints ?? {}))
+        .join('; ');
+      throw new BadRequestException(`Parcel ${index + 1}: ${detail}`);
+    }
+    return row;
+  });
 }
 
 export class UpdateReceiverDto {
   @IsOptional()
-  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @Transform(trim)
   @IsString()
   @IsNotEmpty()
   @MaxLength(160)
   receiverName?: string;
 
   @IsOptional()
-  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @Transform(trim)
   @IsString()
   @IsNotEmpty()
   @MaxLength(40)
   receiverPhone?: string;
 
   @IsOptional()
-  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @Transform(trim)
   @IsString()
   @IsNotEmpty()
   @MaxLength(500)
   receiverAddress?: string;
+
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(120)
+  area?: string;
+
+  @IsOptional()
+  @IsIn(['COD', 'PREPAID'])
+  paymentType?: PaymentType;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  codAmount?: number;
 }
 
 export class AssignParcelDto {

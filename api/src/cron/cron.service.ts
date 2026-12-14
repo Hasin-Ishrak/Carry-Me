@@ -4,6 +4,12 @@ import { randomUUID } from 'node:crypto';
 import { and, eq, gte, lt, sql } from 'drizzle-orm';
 
 import { localDateString, localDayBounds, getTimeZone, hoursAgo } from '../common/time';
+import {
+  logErrorEvent,
+  logEvent,
+  logWarnEvent,
+  reasonOf,
+} from '../common/log';
 import { db } from '../db/client';
 import {
   merchantDailySummaries,
@@ -24,7 +30,7 @@ export class CronService {
   // CONCEPT: Cron - worker-only background sweep, guarded by a Redis lock.
   @Cron('*/15 * * * *')
   async markStuckParcels(): Promise<void> {
-    await this.withLock('cron:stuck-parcels', 14 * 60 * 1000, async () => {
+    await this.withLock('cron:stuck-parcels', 14 * 60 * 1000, 'mark-stuck-parcels', async () => {
       const cutoff = hoursAgo(envNumber('STUCK_HOURS', 8));
       const updated = await db
         .update(parcels)
@@ -45,7 +51,7 @@ export class CronService {
   // CONCEPT: Cron - closes the local operating day at 23:55 in the configured TZ.
   @Cron('55 23 * * *', { timeZone: getTimeZone() })
   async closeDailySummaries(): Promise<void> {
-    await this.withLock('cron:daily-summaries', 10 * 60 * 1000, async () => {
+    await this.withLock('cron:daily-summaries', 10 * 60 * 1000, 'close-daily-summaries', async () => {
       const now = new Date();
       await this.writeDailySummaries(now);
       this.logger.log(`Closed merchant daily summaries for ${localDateString(now)}`);
@@ -55,7 +61,7 @@ export class CronService {
   // CONCEPT: Cron - finalizes the previous local day shortly after midnight.
   @Cron('5 0 * * *', { timeZone: getTimeZone() })
   async finalizePreviousDay(): Promise<void> {
-    await this.withLock('cron:daily-summaries-final', 10 * 60 * 1000, async () => {
+    await this.withLock('cron:daily-summaries-final', 10 * 60 * 1000, 'finalize-previous-day', async () => {
       const todayStart = localDayBounds(new Date()).start;
       const target = new Date(todayStart.getTime() - 1);
       await this.writeDailySummaries(target);
@@ -186,6 +192,7 @@ export class CronService {
   private async withLock(
     key: string,
     ttlMs: number,
+    job: string,
     work: () => Promise<void>,
   ): Promise<void> {
     const token = randomUUID();
@@ -194,17 +201,45 @@ export class CronService {
       // CONCEPT: Redis - SET NX PX gives a non-blocking distributed lock.
       const acquired = await this.redis.client.set(key, token, 'PX', ttlMs, 'NX');
       if (acquired !== 'OK') {
+        logWarnEvent(this.logger, 'Cron', 'lock.skipped', 'CRON_LOCK_HELD', {
+          key,
+          job,
+          ttlMs,
+        });
         this.logger.log(`Skipping ${key}: lock held`);
         return;
       }
+      logEvent(this.logger, 'Cron', 'lock.acquired', 'CRON_LOCK_ACQUIRED', {
+        key,
+        job,
+        ttlMs,
+      });
     } catch (error) {
-      this.logger.error(`Could not acquire ${key}: ${String(error)}`);
+      logErrorEvent(this.logger, 'Cron', 'lock.error', 'CRON_LOCK_ERROR', {
+        key,
+        job,
+        reason: reasonOf(error),
+      });
       return;
     }
 
+    const startedAt = Date.now();
+    logEvent(this.logger, 'Cron', 'run.started', 'CRON_RUN_STARTED', { key, job });
+
     try {
       await work();
+      logEvent(this.logger, 'Cron', 'run.finished', 'CRON_RUN_FINISHED', {
+        key,
+        job,
+        durationMs: Date.now() - startedAt,
+      });
     } catch (error) {
+      logErrorEvent(this.logger, 'Cron', 'run.failed', 'CRON_RUN_FAILED', {
+        key,
+        job,
+        durationMs: Date.now() - startedAt,
+        reason: reasonOf(error),
+      });
       this.logger.error(`Cron job ${key} failed: ${String(error)}`);
     } finally {
       try {
@@ -214,8 +249,12 @@ export class CronService {
           key,
           token,
         );
+        logEvent(this.logger, 'Redis', 'lock.released', 'REDIS_LOCK_RELEASED', { key });
       } catch (error) {
-        this.logger.warn(`Could not release ${key}: ${String(error)}`);
+        logWarnEvent(this.logger, 'Redis', 'lock.release.failed', 'REDIS_LOCK_RELEASE_FAILED', {
+          key,
+          reason: reasonOf(error),
+        });
       }
     }
   }

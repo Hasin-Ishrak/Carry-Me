@@ -2,6 +2,7 @@ import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { Worker } from 'bullmq';
 import type Redis from 'ioredis';
 
+import { logErrorEvent, logEvent, logWarnEvent, reasonOf } from '../common/log';
 import { ParcelStatusService } from '../parcels/parcel-status.service';
 import { RedisService } from '../redis/redis.service';
 import {
@@ -29,6 +30,13 @@ export class ScheduleWorker implements OnModuleDestroy {
       async (job) => {
         const { parcelId } = job.data;
 
+        logEvent(this.logger, 'Queue', 'scheduler.fired', 'QUEUE_SCHEDULE_FIRED', {
+          queue: QUEUE_SCHEDULE,
+          job: job.name,
+          jobId: job.id ?? '',
+          parcelId,
+        });
+
         if (job.name === JOB_AUTO_CANCEL) {
           const changed = await statusService.changeStatus(parcelId, 'CANCELLED', {
             source: 'scheduler',
@@ -37,9 +45,11 @@ export class ScheduleWorker implements OnModuleDestroy {
             expectedStatuses: ['PENDING', 'APPROVED'],
           });
           if (!changed) {
-            this.logger.log(
-              `Skipped pickup timeout for ${parcelId}: no longer PENDING or APPROVED`,
-            );
+            logWarnEvent(this.logger, 'Queue', 'scheduler.skipped', 'QUEUE_SCHEDULE_SKIPPED', {
+              job: JOB_AUTO_CANCEL,
+              parcelId,
+              reason: 'parcel no longer PENDING or APPROVED',
+            });
           }
           return;
         }
@@ -56,7 +66,11 @@ export class ScheduleWorker implements OnModuleDestroy {
             },
           );
           if (!changed) {
-            this.logger.log(`Skipped delivery retry for ${parcelId}: no longer FAILED`);
+            logWarnEvent(this.logger, 'Queue', 'scheduler.skipped', 'QUEUE_SCHEDULE_SKIPPED', {
+              job: JOB_RETRY_DELIVERY,
+              parcelId,
+              reason: 'parcel no longer FAILED',
+            });
           }
           return;
         }
@@ -70,9 +84,22 @@ export class ScheduleWorker implements OnModuleDestroy {
     );
 
     this.worker.on('failed', (job, error) => {
-      this.logger.error(
-        `Schedule job ${job?.id ?? 'unknown'} failed: ${error.message}`,
-      );
+      if (!job) return;
+      logErrorEvent(this.logger, 'Queue', 'job.failed', 'QUEUE_SCHEDULE_JOB_FAILED', {
+        jobId: job.id ?? '',
+        job: job.name,
+        parcelId: job.data.parcelId,
+        attempt: job.attemptsMade,
+        reason: reasonOf(error),
+      });
+    });
+
+    this.worker.on('completed', (job) => {
+      logEvent(this.logger, 'Queue', 'job.completed', 'QUEUE_SCHEDULE_COMPLETED', {
+        jobId: job.id ?? '',
+        job: job.name,
+        parcelId: job.data.parcelId,
+      });
     });
 
     this.logger.log(`Listening on ${QUEUE_SCHEDULE}`);
