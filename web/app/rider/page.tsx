@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import {
   CircleAlert,
@@ -10,6 +11,7 @@ import {
   Phone,
   RefreshCw,
   Truck,
+  Wallet,
   X,
 } from 'lucide-react';
 
@@ -24,6 +26,7 @@ import { PageHeader } from '@/components/page-header';
 import { ParcelDetailSheet } from '@/components/parcel-detail-sheet';
 import { AssignmentOffers } from '@/components/rider/assignment-offers';
 import type { DeclineResult } from '@/components/rider/decline-dialog';
+import { EarningsSummaryCard } from '@/components/rider/earnings-summary-card';
 import { SectionHeading } from '@/components/section-heading';
 import { StatStrip } from '@/components/stat-strip';
 import { StatusBadge } from '@/components/status-badge';
@@ -62,6 +65,7 @@ import type {
   FailureReasonCode,
   Parcel,
   ParcelStatus,
+  RiderEarnings,
   Zone,
 } from '@/lib/types';
 
@@ -79,6 +83,8 @@ function actionVariant(status: ParcelStatus): 'default' | 'success' | 'outline' 
 function RiderWorkspace({ riderZoneId }: { riderZoneId?: string | null }) {
   const parcels = useApiResource<Parcel[]>(api.listParcels, []);
   const zones = useApiResource<Zone[]>(api.listZones, []);
+  const loadEarnings = useCallback(() => api.riderEarnings(7), []);
+  const earnings = useApiResource<RiderEarnings | null>(loadEarnings, null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [viewing, setViewing] = useState<Parcel | null>(null);
   const [noteTarget, setNoteTarget] = useState<NoteTarget | null>(null);
@@ -341,10 +347,18 @@ function RiderWorkspace({ riderZoneId }: { riderZoneId?: string | null }) {
         title="Today's run"
         description="Work each stop in order. Only valid next actions are shown; failed attempts go back to dispatch for retry or return."
         actions={
-          <Button variant="outline" size="sm" onClick={() => void parcels.reload()} disabled={parcels.loading}>
-            {parcels.loading ? <Loader2 className="animate-spin" /> : <RefreshCw />}
-            Refresh run
-          </Button>
+          <>
+            <Button variant="outline" size="sm" asChild>
+              <Link href="/rider/earnings">
+                <Wallet />
+                Earnings
+              </Link>
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => void parcels.reload()} disabled={parcels.loading}>
+              {parcels.loading ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+              Refresh run
+            </Button>
+          </>
         }
       >
         <StatStrip items={stats} className="mt-6" />
@@ -399,6 +413,13 @@ function RiderWorkspace({ riderZoneId }: { riderZoneId?: string | null }) {
             </Alert>
           )}
         </div>
+
+        <EarningsSummaryCard
+          data={earnings.data}
+          loading={earnings.loading}
+          error={earnings.error}
+          onRetry={() => void earnings.reload()}
+        />
 
         {offers.length > 0 && (
           <AssignmentOffers

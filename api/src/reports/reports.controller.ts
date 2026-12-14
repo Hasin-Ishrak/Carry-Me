@@ -32,6 +32,12 @@ export class ReportsController {
     return this.reportsService.analytics(user, Number(days ?? 30));
   }
 
+  @Get('rider-earnings')
+  @Roles('RIDER')
+  riderEarnings(@CurrentUser() user: AuthUser, @Query('days') days?: string) {
+    return this.reportsService.riderEarnings(user, Number(days ?? 30));
+  }
+
   @Get('export-quota')
   @Roles('MERCHANT', 'ADMIN')
   quota(@CurrentUser() user: AuthUser) {

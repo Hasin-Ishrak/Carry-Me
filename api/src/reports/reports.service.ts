@@ -6,10 +6,17 @@ import {
   EXPORT_WINDOW_HOURS,
   type AuthUser,
 } from '../common/domain';
+import { calculateDayEarnings, dailyRate, RIDER_PAY } from '../common/earnings';
 import { logEvent, logWarnEvent, logErrorEvent, reasonOf } from '../common/log';
 import { getTimeZone, hoursAgo, localDateString } from '../common/time';
 import { db } from '../db/client';
-import { merchantDailySummaries, parcels, reportExports, users } from '../db/schema';
+import {
+  merchantDailySummaries,
+  parcelEvents,
+  parcels,
+  reportExports,
+  users,
+} from '../db/schema';
 
 const ANALYTICS_KIND = 'ANALYTICS';
 
@@ -160,6 +167,80 @@ export class ReportsService {
       statusMix: statusRows,
       topAreas: areaRows.map((row) => ({ area: row.area ?? 'Unassigned', orders: row.orders })),
       paymentMix: paymentRows,
+    };
+  }
+
+  async riderEarnings(user: AuthUser, days: number) {
+    const range = Math.min(90, Math.max(7, Math.round(days) || 30));
+    const from = hoursAgo(range * 24);
+
+    const rows = await db
+      .select({
+        date: sql<string>`to_char(${parcelEvents.createdAt} at time zone ${getTimeZone()}::text, 'YYYY-MM-DD')`,
+        delivered: sql<number>`count(*)`.mapWith(Number),
+      })
+      .from(parcelEvents)
+      .innerJoin(parcels, eq(parcels.id, parcelEvents.parcelId))
+      .where(
+        and(
+          eq(parcels.riderId, user.id),
+          eq(parcelEvents.status, 'DELIVERED'),
+          gte(parcelEvents.createdAt, from),
+        ),
+      )
+      .groupBy(sql`1`)
+      .orderBy(sql`1`)
+      .catch((error: unknown) => {
+        logErrorEvent(this.logger, 'Reports', 'rider.earnings.failed', 'REPORT_RIDER_EARNINGS_FAILED', {
+          userId: user.id,
+          days: range,
+          reason: reasonOf(error),
+        });
+        throw error;
+      });
+
+    const deliveredByDate = new Map(rows.map((row) => [row.date, row.delivered]));
+    const daily = Array.from({ length: range }, (_, offset) => {
+      const date = localDateString(hoursAgo((range - 1 - offset) * 24));
+      const delivered = deliveredByDate.get(date) ?? 0;
+      return { date, delivered, ...calculateDayEarnings(delivered) };
+    });
+
+    const today = localDateString(new Date());
+    const todayDelivered = deliveredByDate.get(today) ?? 0;
+    const todayEarnings = calculateDayEarnings(todayDelivered).earnings;
+    const todayRate = dailyRate(todayDelivered);
+    const remainingToTier = Math.max(0, RIDER_PAY.threshold + 1 - todayDelivered);
+
+    let delivered = 0;
+    let earnings = 0;
+    for (const day of daily) {
+      delivered += day.delivered;
+      earnings += day.earnings;
+    }
+
+    const totals = {
+      delivered,
+      earnings,
+      todayDelivered,
+      todayEarnings,
+      todayRate,
+      remainingToTier,
+    };
+
+    logEvent(this.logger, 'Reports', 'rider.earnings.read', 'REPORT_RIDER_EARNINGS_READ', {
+      userId: user.id,
+      days: range,
+      delivered: totals.delivered,
+    });
+
+    return {
+      days: range,
+      from: from.toISOString(),
+      to: new Date().toISOString(),
+      rates: RIDER_PAY,
+      totals,
+      daily,
     };
   }
 
