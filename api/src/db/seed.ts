@@ -6,7 +6,7 @@ import { eq } from 'drizzle-orm';
 import { db, pool } from './client';
 import { users, zones } from './schema';
 
-const PASSWORD = 'Password123!';
+const PASSWORD = '1234';
 
 const ZONE_1 = '11111111-1111-4111-8111-111111111111';
 const ZONE_2 = '22222222-2222-4222-8222-222222222222';

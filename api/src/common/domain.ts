@@ -3,6 +3,8 @@ export type Role = (typeof ROLES)[number];
 
 export const PARCEL_STATUSES = [
   'PENDING',
+  'APPROVED',
+  'ASSIGNED',
   'PICKED_UP',
   'OUT_FOR_DELIVERY',
   'DELIVERED',
@@ -19,7 +21,9 @@ export const FINAL_STATUSES: readonly ParcelStatus[] = [
 ];
 
 export const TRANSITIONS: Record<ParcelStatus, readonly ParcelStatus[]> = {
-  PENDING: ['PICKED_UP', 'CANCELLED'],
+  PENDING: ['APPROVED', 'CANCELLED'],
+  APPROVED: ['ASSIGNED', 'CANCELLED'],
+  ASSIGNED: ['PICKED_UP', 'APPROVED', 'CANCELLED'],
   PICKED_UP: ['OUT_FOR_DELIVERY'],
   OUT_FOR_DELIVERY: ['DELIVERED', 'FAILED'],
   FAILED: ['OUT_FOR_DELIVERY', 'RETURNED'],
@@ -28,9 +32,8 @@ export const TRANSITIONS: Record<ParcelStatus, readonly ParcelStatus[]> = {
   CANCELLED: [],
 };
 
-/** Statuses a rider may request. RETURNED and CANCELLED are never rider actions. */
+/** Statuses a rider may request. PICKED_UP comes from accepting an assignment. */
 export const RIDER_REQUESTABLE_STATUSES: readonly ParcelStatus[] = [
-  'PICKED_UP',
   'OUT_FOR_DELIVERY',
   'DELIVERED',
   'FAILED',
@@ -38,7 +41,9 @@ export const RIDER_REQUESTABLE_STATUSES: readonly ParcelStatus[] = [
 
 /** Rider-visible transitions. FAILED deliberately has no rider path back out. */
 const RIDER_TRANSITIONS: Record<ParcelStatus, readonly ParcelStatus[]> = {
-  PENDING: ['PICKED_UP'],
+  PENDING: [],
+  APPROVED: [],
+  ASSIGNED: [],
   PICKED_UP: ['OUT_FOR_DELIVERY'],
   OUT_FOR_DELIVERY: ['DELIVERED', 'FAILED'],
   FAILED: [],
@@ -46,6 +51,14 @@ const RIDER_TRANSITIONS: Record<ParcelStatus, readonly ParcelStatus[]> = {
   RETURNED: [],
   CANCELLED: [],
 };
+
+export const ASSIGNMENT_DECLINE_REASONS = [
+  'TOO_MANY_PARCELS',
+  'OUTSIDE_ROUTE',
+  'OFF_DUTY',
+  'OTHER',
+] as const;
+export type AssignmentDeclineReason = (typeof ASSIGNMENT_DECLINE_REASONS)[number];
 
 export function isFinalStatus(status: ParcelStatus): boolean {
   return FINAL_STATUSES.includes(status);
@@ -63,6 +76,23 @@ export function canRiderTransition(from: ParcelStatus, to: ParcelStatus): boolea
 
 export type ParcelSource = 'rider' | 'merchant' | 'admin' | 'scheduler' | 'system';
 
+export type PaymentType = 'COD' | 'PREPAID';
+
+export const ATTACHMENT_KINDS = ['INVOICE', 'NOTE'] as const;
+export type AttachmentKind = (typeof ATTACHMENT_KINDS)[number];
+
+export const ATTACHMENT_STATUSES = ['QUEUED', 'READY', 'FAILED'] as const;
+export type AttachmentStatus = (typeof ATTACHMENT_STATUSES)[number];
+
+export const FAILURE_REASON_CODES = [
+  'RECEIVER_UNAVAILABLE',
+  'WRONG_ADDRESS',
+  'REFUSED',
+  'PAYMENT_ISSUE',
+  'OTHER',
+] as const;
+export type FailureReason = (typeof FAILURE_REASON_CODES)[number];
+
 export interface AuthUser {
   id: string;
   name: string;
@@ -70,3 +100,6 @@ export interface AuthUser {
   role: Role;
   zoneId: string | null;
 }
+
+export const EXPORT_LIMIT_PER_DAY = 3;
+export const EXPORT_WINDOW_HOURS = 24;

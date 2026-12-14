@@ -7,6 +7,7 @@ import {
   Logger,
 } from '@nestjs/common';
 
+import { logEvent, logWarnEvent, reasonOf } from '../log';
 import { RedisService } from '../../redis/redis.service';
 
 const WINDOW_SECONDS = 60;
@@ -33,15 +34,30 @@ export class RateLimitGuard implements CanActivate {
         await this.redis.client.expire(key, WINDOW_SECONDS);
       }
       if (count > MAX_REQUESTS) {
+        logWarnEvent(this.logger, 'Redis', 'rate.blocked', 'REDIS_RATE_LIMIT_BLOCKED', {
+          key,
+          count,
+          limit: MAX_REQUESTS,
+          windowSeconds: WINDOW_SECONDS,
+        });
         throw new HttpException(
           'Too many tracking lookups. Try again in a minute.',
           HttpStatus.TOO_MANY_REQUESTS,
         );
       }
+      if (count === 1) {
+        logEvent(this.logger, 'Redis', 'rate.window', 'REDIS_RATE_LIMIT_WINDOW', {
+          key,
+          limit: MAX_REQUESTS,
+          windowSeconds: WINDOW_SECONDS,
+        });
+      }
     } catch (error) {
       if (error instanceof HttpException) throw error;
       // Redis is a protection layer; a cache outage should not take tracking offline.
-      this.logger.warn(`Rate limit unavailable: ${String(error)}`);
+      logWarnEvent(this.logger, 'Redis', 'rate.unavailable', 'REDIS_RATE_LIMIT_UNAVAILABLE', {
+        reason: reasonOf(error),
+      });
     }
 
     return true;

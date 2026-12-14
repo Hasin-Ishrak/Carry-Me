@@ -10,11 +10,13 @@ import { eq } from 'drizzle-orm';
 import {
   canTransition,
   isFinalStatus,
+  type FailureReason,
   type ParcelSource,
   type ParcelStatus,
 } from '../common/domain';
 import { db } from '../db/client';
 import { parcelEvents, parcels, type Parcel } from '../db/schema';
+import { envNumber } from '../queues/queue.constants';
 import { QueuesService } from '../queues/queues.service';
 import { RedisService } from '../redis/redis.service';
 
@@ -24,6 +26,11 @@ export interface ChangeStatusOptions {
   note?: string | null;
   /** Jobs pass the state they expect; a mismatch is a no-op instead of an error. */
   expectedStatus?: ParcelStatus;
+  /** Jobs that accept more than one current state list them here. */
+  expectedStatuses?: ParcelStatus[];
+  reasonCode?: FailureReason | null;
+  /** Clears or replaces the rider in the same locked transaction. */
+  riderId?: string | null;
 }
 
 @Injectable()
@@ -53,6 +60,13 @@ export class ParcelStatusService {
         return null;
       }
 
+      if (
+        options.expectedStatuses &&
+        !options.expectedStatuses.includes(parcel.status)
+      ) {
+        return null;
+      }
+
       if (isFinalStatus(parcel.status)) {
         throw new BadRequestException('Parcel is already in a final state');
       }
@@ -74,7 +88,16 @@ export class ParcelStatusService {
         );
       }
 
+      if (to === 'FAILED' && options.reasonCode == null) {
+        throw new BadRequestException(
+          'Choose a failure reason before marking this attempt failed.',
+        );
+      }
+
       const attempts = to === 'FAILED' ? parcel.attempts + 1 : parcel.attempts;
+      const offerMinutes = envNumber('RIDER_RESPONSE_MINUTES', 15);
+      const offerExpiresAt =
+        to === 'ASSIGNED' ? new Date(Date.now() + offerMinutes * 60_000) : null;
 
       const [row] = await tx
         .update(parcels)
@@ -83,6 +106,8 @@ export class ParcelStatusService {
           attempts,
           isDelayed: false,
           updatedAt: new Date(),
+          offerExpiresAt,
+          ...(options.riderId !== undefined ? { riderId: options.riderId } : {}),
         })
         .where(eq(parcels.id, parcelId))
         .returning();
@@ -92,6 +117,7 @@ export class ParcelStatusService {
         status: to,
         actorId: options.actorId,
         note: options.note ?? null,
+        reasonCode: options.reasonCode ?? null,
       });
 
       return row;

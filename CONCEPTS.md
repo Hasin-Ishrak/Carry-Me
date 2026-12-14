@@ -20,12 +20,12 @@ The short version: Postgres is the source of truth, Redis is the coordination la
 
 RBAC asks: "What is your role?" ABAC asks a richer question: "Who are you, what are you trying to do, and what are the attributes of this record?"
 
-In Carry Me, a role alone is not enough. A merchant may read parcels, but only their own. A rider may change a status, but only on a parcel assigned to them. An admin may assign a rider, but only a rider in the parcel's zone. And nobody may mutate a parcel that is already `DELIVERED`, `RETURNED`, or `CANCELLED`.
+In Carry Me, a role alone is not enough. A merchant may read parcels, but only their own. A rider may change a status, but only on an approved parcel assigned to them. An admin may approve a pending parcel and assign any rider; a rider in another region needs an explicit dispatch confirmation, which is written into the parcel event. And nobody may mutate a parcel that is already `DELIVERED`, `RETURNED`, or `CANCELLED`.
 
 There are two layers:
 
 1. **Coarse role gate.** `@Roles(...)` on a route checks the role before the handler runs (`api/src/common/guards/roles.guard.ts`). For example, only merchants reach `POST /parcels/bulk`.
-2. **Fine-grained policy.** `can()` in `api/src/policy/parcel-policy.ts` checks ownership, assignment, zone, status, and the requested action. `scopeFor()` adds a SQL row filter so a merchant's list query only sees their rows.
+2. **Fine-grained policy.** `can()` in `api/src/policy/parcel-policy.ts` checks ownership, assignment, status, and the requested action. `scopeFor()` adds a SQL row filter so a merchant's list query only sees their rows.
 
 ### Where it lives
 
@@ -55,12 +55,13 @@ curl -i -X POST "$API/parcels/$PARCEL_ID/cancel" \
 ```
 
 ```bash
-# admin tries to assign a South rider to a North parcel
+# admin assigns a South rider to a North parcel on purpose
 curl -i -X POST "$API/parcels/$PARCEL_ID/assign" \
   -H "Authorization: Bearer $ADMIN" \
   -H "Content-Type: application/json" \
   -d '{"riderId":"cccccccc-cccc-4ccc-8ccc-ccccccccccc3"}'
-# 403 Forbidden: rider zone does not match parcel zone
+# 200 OK: dispatch confirmed the cross-zone warning
+# event note: Assignment offered to rider3 (cross-zone, confirmed by dispatch)
 ```
 
 ```bash
@@ -76,7 +77,7 @@ The 404s are deliberate: out-of-scope IDs should not reveal that a record exists
 
 ### Automated test
 
-`api/src/policy/parcel-policy.spec.ts` is the ABAC matrix. It covers read access for all three roles, merchant edit/cancel only while `PENDING`, admin assignment only within the parcel zone, rider transitions only for assigned parcels, the scheduler-only `FAILED -> OUT_FOR_DELIVERY` rule, final-status immutability, and the SQL scope helper.
+`api/src/policy/parcel-policy.spec.ts` is the ABAC matrix. It covers read access for all three roles, merchant edit/cancel only while `PENDING`, admin approval only while `PENDING`, admin assignment to any rider (same or cross-zone) while `APPROVED` or re-offering an `ASSIGNED` parcel, rider transitions only for assigned parcels after `APPROVED`, the scheduler-only `FAILED -> OUT_FOR_DELIVERY` rule, final-status immutability, and the SQL scope helper.
 
 ```bash
 pnpm --filter @carry-me/api exec jest parcel-policy
@@ -114,13 +115,19 @@ There are two queues:
 | `parcel-intake` | `intake` | `IntakeWorker` |
 | `parcel-schedule` | `auto-cancel`, `retry-delivery` | `ScheduleWorker` |
 
-An intake job carries everything needed to create one parcel: tracking number, merchant, zone, receiver fields, and COD amount. Its `jobId` is the tracking number itself, and it gets three attempts with exponential backoff starting at two seconds.
+An intake job carries everything needed to create one parcel: tracking number, merchant, zone, receiver fields, payment type, and COD amount. `PREPAID` jobs carry `0`. Its `jobId` is the tracking number itself, and it gets three attempts with exponential backoff starting at two seconds.
 
 ### Intake window
 
 `createBulk()` computes the release time with `nextIntakeBoundary(now, INTAKE_WINDOW_MINUTES)`. In development the value is `1`, so a parcel uploaded at `10:30:17` is released at `10:31:00`. The job is added with `delay = releaseAt - now`, so the wait is a delayed queue job, not a polling loop.
 
 The tracking number uses the local date: `CL-YYMMDD-XXXXX`. The random part is five characters from `0-9A-Z`.
+
+### Seeing the intake window
+
+The window is not invisible. `GET /admin/intake/queued` merges the queue's `waiting` and `delayed` jobs into one list: tracking number, receiver, zone, queued time, release time, attempts, and state. The admin board shows that list as **Arriving soon** with a live countdown, then refreshes itself when the countdown reaches zero.
+
+The board also polls the parcel register every 10 seconds and refreshes on window focus, so a released job appears without a manual reload. Polling pauses while a dialog is open.
 
 ### Why redelivery is safe
 
@@ -184,7 +191,7 @@ This is different from cron. A scheduler job belongs to a specific parcel and no
 
 | Job | Scheduled when | Fires | Guard |
 | --- | --- | --- | --- |
-| `auto-cancel` | Intake creates a `PENDING` parcel | After `PICKUP_TIMEOUT_HOURS` (default 48) | Only if still `PENDING` |
+| `auto-cancel` | Intake creates a `PENDING` parcel | After `PICKUP_TIMEOUT_HOURS` (default 48) | Only if still `PENDING` or `APPROVED` |
 | `retry-delivery` | A delivery attempt is marked `FAILED` | Next local 10:00 (tomorrow) in `TZ` | Only if still `FAILED` |
 
 The fixed job IDs are:
@@ -201,6 +208,7 @@ The ID is stable per parcel, so re-adding the same job does not create a second 
 A delayed job may become obsolete. A parcel might be delivered before its pickup timeout, or its state might change before the retry fires. Jobs therefore pass `expectedStatus` to `ParcelStatusService.changeStatus()`:
 
 ```ts
+{ source: 'scheduler', expectedStatuses: ['PENDING', 'APPROVED'] }
 { source: 'scheduler', expectedStatus: 'PENDING' }
 { source: 'scheduler', expectedStatus: 'FAILED' }
 ```
@@ -250,7 +258,7 @@ docker compose exec redis redis-cli ZRANGE bull:parcel-schedule:delayed 0 -1 WIT
 
 The members are job IDs and the scores are release timestamps. The `retry-delivery` job remains there until its release time.
 
-When a parcel is delivered before its timeout, the auto-cancel job still fires later, but the `expectedStatus: 'PENDING'` guard turns it into a no-op.
+When a parcel is delivered before its timeout, the auto-cancel job still fires later, but the `expectedStatuses: ['PENDING', 'APPROVED']` guard turns it into a no-op.
 
 ### Manual verification
 
@@ -264,7 +272,7 @@ There is no automated scheduler test. Use the pickup-timeout and retry steps abo
 
 Cron is a repeating wall-clock rule: "every 15 minutes" or "every day at 23:55". Unlike a scheduler job, it is not tied to one parcel. It sweeps the whole database.
 
-Carry Me has two cron jobs, and both run **only in the worker**. The HTTP API never imports `ScheduleModule`, so restarting or scaling the API cannot accidentally run housekeeping twice.
+Carry Me has three cron jobs, and all run **only in the worker**. The HTTP API never imports `ScheduleModule`, so restarting or scaling the API cannot accidentally run housekeeping twice.
 
 ### Where it lives
 
@@ -277,9 +285,10 @@ Carry Me has two cron jobs, and both run **only in the worker**. The HTTP API ne
 | Method | Schedule | Lock key / TTL | Work |
 | --- | --- | --- | --- |
 | `markStuckParcels()` | `*/15 * * * *` (minutes 0, 15, 30, 45) | `cron:stuck-parcels`, 14 min | Set `isDelayed = true` on `OUT_FOR_DELIVERY` parcels older than `STUCK_HOURS` |
-| `closeDailySummaries()` | `55 23 * * *` in `TZ` | `cron:daily-summaries`, 10 min | Upsert each merchant's delivered/failed/COD totals for the local day |
+| `closeDailySummaries()` | `55 23 * * *` in `TZ` | `cron:daily-summaries`, 10 min | Snapshot each merchant's orders, delivered/failed, COD, revenue and top zone for the local day |
+| `finalizePreviousDay()` | `5 0 * * *` in `TZ` | `cron:daily-summaries-final`, 10 min | Rewrite the previous local day after midnight so the 23:55–midnight gap is included |
 
-The delivered and failed counters come from the day's `parcel_events`, so a parcel that fails twice contributes two failed scans; COD is summed only for delivered events.
+The delivered and failed counters come from the day's `parcel_events`. Orders, prepaid count and top zone come from parcels created that local day. COD is summed only for delivered COD parcels. Prepaid parcels store `0`, so revenue mirrors cash collected and prepaid sales are shown as a count only.
 
 The 14-minute lock TTL for a 15-minute job covers normal runs. If a run somehow exceeded it, another replica could acquire the lock; the SQL is idempotent, so a repeated sweep remains safe.
 
@@ -390,11 +399,14 @@ Carry Me uses Redis for four things:
 | `ratelimit:track:<ip>` | string (counter) | 60 s | 20 requests/minute per IP |
 | `cron:stuck-parcels` | string (token) | 14 min | Cron lock |
 | `cron:daily-summaries` | string (token) | 10 min | Cron lock |
+| `cron:daily-summaries-final` | string (token) | 10 min | Previous-day finalize lock |
 | `bull:*` | mixed | managed by BullMQ | Queues, delayed jobs, retries |
 
 ### Tracking cache
 
 `TrackService.track()` checks `track:<trackingNo>` first. A miss queries Postgres for the parcel and its events, builds a payload with both `timeline` and `events`, then writes it with `EX 60`. Redis failures are logged and ignored: tracking still works from Postgres.
+
+The public payload includes status, event note, and structured `reasonCode` for a failed attempt. It never includes receiver name, phone, address, merchant identity, or COD amount.
 
 When `ParcelStatusService` commits a status change, it deletes the key. The next public request repopulates it. This is cache invalidation at the moment the underlying data changes, rather than waiting for the TTL.
 
@@ -452,11 +464,60 @@ docker compose exec redis redis-cli --scan --pattern 'bull:*'
 docker compose exec redis redis-cli --scan --pattern 'cron:*'
 ```
 
+### Connection logs
+
+`RedisService` logs `connect`, `ready`, `close`, `reconnecting`, and `error` events for the shared client and every BullMQ connection. `pnpm dev` (or the VS Code task **Carry Me: dev**) prints `[api]` and `[worker]` lines in one terminal. Grep for `code=REDIS_` to see connection lifecycle; credentials and URLs are never logged.
+
 ### Manual verification
 
 There is no automated test for the cache or the rate limiter. Use the cache, rate-limit, and key-inspection steps above to confirm both behaviours.
 
 ---
+
+## 6. Attachments and Cloudinary
+
+The API is the only holder of the Cloudinary secret. A merchant upload never streams file bytes through Redis.
+
+1. The controller receives one multipart file (or a bulk request with `row-<index>-INVOICE` / `row-<index>-NOTE` fields).
+2. `attachment-rules.ts` enforces the shape: at most two files, at most one PDF, images up to 5 MB and PDFs up to 10 MB.
+3. `CloudinaryService` streams the buffer to Cloudinary with the server-side key and secret.
+4. For an existing parcel, the API inserts a `parcel_attachments` row as `QUEUED` and enqueues `parcel-attachment` with only the row id and parcel id.
+5. `AttachmentWorker` marks the row `READY`, or `FAILED` with a reason after the retries are exhausted.
+6. Bulk bookings carry attachment metadata inside the intake job; the intake worker inserts the rows and the parcel in one transaction.
+
+If the queue hand-off fails after a successful upload, the API marks the row failed and deletes the Cloudinary asset. If a bulk upload fails partway, every asset already uploaded in that request is deleted. The UI polls queued rows every three seconds.
+
+## 7. Analytics export quota
+
+`report_exports` stores one row per reserved analytics export. `POST /reports/export-quota` runs in a transaction that first takes `SELECT ... FOR UPDATE` on the merchant's `users` row, then counts the last 24 hours. Two rapid clicks cannot both pass the check. The client reserves before opening the print window and releases the reservation if the popup is blocked, so a failed export never consumes quota. Daily summary PDFs are not counted.
+
+## 8. Delivery areas
+
+`api/src/common/areas.ts` holds keyword-only lists for Dhaka North and Dhaka South. The API canonicalises a submitted area and rejects a keyword that belongs to the other zone. The web mirrors the same lists in `web/lib/areas.ts` for suggestions only; the server is authoritative. Parcels created before this feature keep `area = null`.
+
+## 9. Structured logs
+
+`api/src/common/log.ts` formats one line per event:
+
+```text
+[scope] event=<what happened> code=<STABLE_CODE> key=value reason="..."
+```
+
+Every queue add/start/complete/fail/retry, scheduler fire/skip, cron lock/run, Redis cache hit/miss/set, rate-limit window/block, upload stage, and quota reserve/release/block emits one line. Values are stripped of newlines and capped, and logs never include passwords, receiver PII, or Cloudinary URLs. Grep for `code=` or `event=` when debugging.
+
+## 10. Rider assignment offers
+
+Approval and assignment are separate decisions.
+
+1. Admin approves: `PENDING → APPROVED`. No rider yet. On the admin board the **Approve** button sits inside the **Rider assignment** cell, below the `Unassigned` / `Approve first` hint; the Actions column holds only **View**.
+2. Admin assigns a rider: `APPROVED → ASSIGNED`, `riderId` is set, an `ASSIGNED` event is written, and a delayed `rider-response-<parcelId>` job starts a 15-minute window. The same cell now shows `Awaiting rider` with **Assign rider** (or `Reassign` for `ASSIGNED`). Same-zone riders are listed first; a cross-zone rider is allowed after the admin confirms the warning, and the event note records `cross-zone, confirmed by dispatch`.
+3. Rider accepts: `ASSIGNED → PICKED_UP` (Ready for pickup), timeout job removed.
+4. Rider declines: `ASSIGNED → APPROVED` with `riderId = NULL` in the same locked transaction, timeout job removed, and a Redis notice is pushed.
+5. No response: the scheduler performs the same decline with the source `scheduler` and logs `RIDER_OFFER_TIMEOUT`.
+
+Only the offered rider is inside the row scope, so no other rider can read or answer it. Generic status requests cannot move `APPROVED → PICKED_UP`; acceptance is a dedicated endpoint.
+
+Admin notices live in the Redis list `admin:rider-declines` (100 entries, 7-day TTL) and are read by `GET /admin/rider-declines`. The board polls every 12 seconds. This is deliberately not a durable table: it is an attention queue, while the parcel events table keeps the permanent audit trail.
 
 ## Cross-cutting correctness
 
@@ -490,10 +551,10 @@ Side effects happen **after** the transaction commits: cache invalidation, retry
 
 ## Running the tests
 
-Only the ABAC policy has automated coverage (`api/src/policy/parcel-policy.spec.ts`, 26 tests).
+The Jest suite covers the ABAC policy, a rider-visibility regression, the assignment lifecycle, delivery-area keywords, and attachment rules: 78 tests across five suites.
 
 ```bash
-pnpm --filter @carry-me/api exec jest parcel-policy
+pnpm test
 ```
 
 Everything else in this document is documented with the manual verification steps above.

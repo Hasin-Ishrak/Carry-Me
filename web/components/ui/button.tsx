@@ -12,7 +12,7 @@ const buttonVariants = cva(
     variants: {
       variant: {
         default:
-          'bg-route text-white shadow-[0_1px_0_0_#0B3BB5] hover:bg-route-dark',
+          'bg-route text-white shadow-[0_1px_0_0_#8E2A20] hover:bg-route-dark',
         secondary:
           'bg-ink text-fog shadow-[0_1px_0_0_#000000] hover:bg-ink-soft',
         outline:

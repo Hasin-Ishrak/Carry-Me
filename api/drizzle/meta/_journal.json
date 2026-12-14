@@ -8,6 +8,27 @@
       "when": 1796948912702,
       "tag": "0000_nappy_meggan",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797223052403,
+      "tag": "0001_open_prima",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797227423299,
+      "tag": "0002_merchant_portal",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797277371360,
+      "tag": "0003_purple_black_bolt",
+      "breakpoints": true
     }
   ]
 }

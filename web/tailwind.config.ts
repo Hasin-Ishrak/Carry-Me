@@ -57,9 +57,9 @@ const config: Config = {
           muted: '#54687A',
         },
         route: {
-          DEFAULT: '#1457FF',
-          dark: '#0B3BB5',
-          soft: '#E6ECFF',
+          DEFAULT: '#B83A2E',
+          dark: '#8E2A20',
+          soft: '#FBEAE7',
         },
         signal: {
           DEFAULT: '#F0642D',

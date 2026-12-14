@@ -1,4 +1,12 @@
-import type { Parcel, ParcelStatus, Zone } from './types';
+import type {
+  AssignmentDeclineReason,
+  FailureReasonCode,
+  Parcel,
+  ParcelStatus,
+  PaymentType,
+  RiderDeclineNotice,
+  Zone,
+} from './types';
 
 export interface StatusMeta {
   label: string;
@@ -10,15 +18,29 @@ export interface StatusMeta {
 
 export const STATUS_META: Record<ParcelStatus, StatusMeta> = {
   PENDING: {
-    label: 'Pending',
-    description: 'Booked and waiting for release to the zone.',
+    label: 'Processing',
+    description: 'Order received and waiting for dispatch approval.',
     tone: 'pending',
     badge: 'border-ink/20 bg-white text-ink',
     dot: 'bg-ink',
   },
+  APPROVED: {
+    label: 'Approved · awaiting rider',
+    description: 'Dispatch checked the order and is choosing a rider.',
+    tone: 'pending',
+    badge: 'border-ink/20 bg-white text-ink',
+    dot: 'bg-ink-muted',
+  },
+  ASSIGNED: {
+    label: 'Waiting for rider',
+    description: 'A rider has the offer and must accept or decline it.',
+    tone: 'signal',
+    badge: 'border-signal/30 bg-signal-soft text-signal-dark',
+    dot: 'bg-signal',
+  },
   PICKED_UP: {
-    label: 'Picked up',
-    description: 'Collected from the merchant and checked in.',
+    label: 'Ready for pickup',
+    description: 'The rider accepted the assignment and will collect from the merchant.',
     tone: 'route',
     badge: 'border-route/25 bg-route-soft text-route-dark',
     dot: 'bg-route',
@@ -62,6 +84,8 @@ export const STATUS_META: Record<ParcelStatus, StatusMeta> = {
 
 export const ALL_STATUSES: ParcelStatus[] = [
   'PENDING',
+  'APPROVED',
+  'ASSIGNED',
   'PICKED_UP',
   'OUT_FOR_DELIVERY',
   'DELIVERED',
@@ -76,9 +100,11 @@ export const TERMINAL_STATUSES: ParcelStatus[] = [
   'CANCELLED',
 ];
 
-// CONCEPT: Rider transitions are a one-way route; FAILED hands back to dispatch and never re-enters the last mile.
+// CONCEPT: Rider transitions are a one-way route; accepting an offer is a dedicated endpoint.
 export const RIDER_TRANSITIONS: Record<ParcelStatus, ParcelStatus[]> = {
-  PENDING: ['PICKED_UP'],
+  PENDING: [],
+  APPROVED: [],
+  ASSIGNED: [],
   PICKED_UP: ['OUT_FOR_DELIVERY'],
   OUT_FOR_DELIVERY: ['DELIVERED', 'FAILED'],
   FAILED: [],
@@ -88,11 +114,21 @@ export const RIDER_TRANSITIONS: Record<ParcelStatus, ParcelStatus[]> = {
 };
 
 export const RIDER_ACTION_LABEL: Record<string, string> = {
-  PICKED_UP: 'Mark picked up',
+  PICKED_UP: 'Accept assignment',
   OUT_FOR_DELIVERY: 'Out for delivery',
   DELIVERED: 'Mark delivered',
   FAILED: 'Report failed attempt',
 };
+
+export const ASSIGNMENT_DECLINE_REASONS: {
+  value: AssignmentDeclineReason;
+  label: string;
+}[] = [
+  { value: 'TOO_MANY_PARCELS', label: 'Too many parcels' },
+  { value: 'OUTSIDE_ROUTE', label: 'Outside my route' },
+  { value: 'OFF_DUTY', label: 'Going off duty' },
+  { value: 'OTHER', label: 'Other reason' },
+];
 
 export const RIDER_NOTE_ACTIONS: ParcelStatus[] = ['FAILED'];
 
@@ -138,4 +174,70 @@ export function delayedFor(parcel: Parcel, now = Date.now()): number {
   const anchor = parcel.updatedAt ?? parcel.createdAt;
   const time = anchor ? new Date(anchor).getTime() : NaN;
   return Number.isFinite(time) ? Math.max(now - time, 0) : 0;
+}
+
+export const MAIN_STAGES: ParcelStatus[] = [
+  'PENDING',
+  'APPROVED',
+  'ASSIGNED',
+  'PICKED_UP',
+  'OUT_FOR_DELIVERY',
+  'DELIVERED',
+];
+
+export const STAGE_LABEL: Record<string, string> = {
+  PENDING: 'Processing',
+  APPROVED: 'Approved',
+  ASSIGNED: 'Rider offer',
+  PICKED_UP: 'Ready for pickup',
+  OUT_FOR_DELIVERY: 'Out for delivery',
+  DELIVERED: 'Delivered',
+};
+
+export const FAILURE_REASON_META: Record<
+  FailureReasonCode,
+  { label: string; hint: string }
+> = {
+  RECEIVER_UNAVAILABLE: {
+    label: 'Receiver unavailable',
+    hint: 'Nobody answered or the receiver was not at the address.',
+  },
+  WRONG_ADDRESS: {
+    label: 'Wrong address',
+    hint: 'The address or landmark was incomplete or incorrect.',
+  },
+  REFUSED: {
+    label: 'Refused by receiver',
+    hint: 'The receiver declined to accept the parcel.',
+  },
+  PAYMENT_ISSUE: {
+    label: 'Payment issue',
+    hint: 'The cash-on-delivery amount could not be collected.',
+  },
+  OTHER: {
+    label: 'Other reason',
+    hint: 'Use the note to explain what happened.',
+  },
+};
+
+export const FAILURE_REASON_CODES = Object.keys(
+  FAILURE_REASON_META,
+) as FailureReasonCode[];
+
+export function failureReasonLabel(code?: FailureReasonCode | null): string {
+  return code ? FAILURE_REASON_META[code]?.label ?? code : 'No reason recorded';
+}
+
+export function paymentTypeOf(parcel: Pick<Parcel, 'paymentType'>): PaymentType {
+  return parcel.paymentType === 'PREPAID' ? 'PREPAID' : 'COD';
+}
+
+export function collectibleAmount(parcel: Pick<Parcel, 'codAmount' | 'paymentType'>): number {
+  if (paymentTypeOf(parcel) === 'PREPAID') return 0;
+  const amount = Number(parcel.codAmount);
+  return Number.isFinite(amount) ? amount : 0;
+}
+
+export function paymentLabel(type?: PaymentType | null): string {
+  return type === 'PREPAID' ? 'Prepaid' : 'Cash on delivery';
 }

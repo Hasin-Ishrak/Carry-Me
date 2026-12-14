@@ -2,6 +2,8 @@ import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 import { Barlow, IBM_Plex_Mono } from 'next/font/google';
 
+import { Toaster } from '@/components/ui/sonner';
+
 import './globals.css';
 
 const barlow = Barlow({
@@ -32,7 +34,10 @@ export default function RootLayout({
 }: Readonly<{ children: ReactNode }>) {
   return (
     <html lang="en">
-      <body className={`${barlow.variable} ${plexMono.variable}`}>{children}</body>
+      <body className={`${barlow.variable} ${plexMono.variable}`}>
+        {children}
+        <Toaster />
+      </body>
     </html>
   );
 }

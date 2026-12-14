@@ -2,12 +2,14 @@
 
 import { useMemo, useRef, useState, type FormEvent } from 'react';
 import { CircleAlert, Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { toast } from 'sonner';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { MoneyInput } from '@/components/ui/money-input';
 import {
   Select,
   SelectContent,
@@ -16,9 +18,22 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { api, errorMessage } from '@/lib/api';
+import { isKnownArea } from '@/lib/areas';
 import { formatClock } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import type { BulkParcelInput, BulkParcelResponse, Zone } from '@/lib/types';
+import type { BulkParcelInput, BulkParcelResponse, PaymentType, Zone } from '@/lib/types';
+
+import { AreaInput } from './area-input';
+import { AttachmentPicker, EMPTY_ATTACHMENTS, type RowAttachments } from './attachment-picker';
+
+type DraftField =
+  | 'zoneId'
+  | 'receiverName'
+  | 'receiverPhone'
+  | 'receiverAddress'
+  | 'area'
+  | 'codAmount'
+  | 'paymentType';
 
 interface DraftRow {
   key: string;
@@ -26,10 +41,13 @@ interface DraftRow {
   receiverName: string;
   receiverPhone: string;
   receiverAddress: string;
+  area: string;
   codAmount: string;
+  paymentType: PaymentType;
+  attachments: RowAttachments;
 }
 
-type RowErrors = Partial<Record<keyof Omit<DraftRow, 'key'>, string>>;
+type RowErrors = Partial<Record<DraftField, string>>;
 
 const MAX_ROWS = 50;
 
@@ -40,35 +58,51 @@ function blankDraft(key: string): DraftRow {
     receiverName: '',
     receiverPhone: '',
     receiverAddress: '',
+    area: '',
     codAmount: '',
+    paymentType: 'COD',
+    attachments: { ...EMPTY_ATTACHMENTS },
   };
 }
 
-const FIELD_LABELS: Record<keyof Omit<DraftRow, 'key'>, string> = {
+const FIELD_LABELS: Record<DraftField, string> = {
   zoneId: 'zone',
   receiverName: 'receiver name',
   receiverPhone: 'receiver phone',
   receiverAddress: 'delivery address',
+  area: 'area',
   codAmount: 'COD amount',
+  paymentType: 'payment',
 };
 
-function validateRow(row: DraftRow): RowErrors {
+function validateRow(row: DraftRow, zoneName: string | null | undefined): RowErrors {
   const errors: RowErrors = {};
   if (!row.zoneId) errors.zoneId = 'Choose a delivery zone.';
   if (!row.receiverName.trim()) errors.receiverName = 'Add the receiver name.';
   if (!row.receiverPhone.trim()) errors.receiverPhone = 'Add the receiver phone.';
   if (!row.receiverAddress.trim()) errors.receiverAddress = 'Add the delivery address.';
-  if (row.codAmount.trim() === '') {
-    errors.codAmount = 'Add a COD amount (0 is allowed).';
-  } else {
-    const amount = Number(row.codAmount);
-    if (!Number.isFinite(amount) || amount < 0) {
-      errors.codAmount = 'COD must be zero or more.';
-    } else if (!Number.isInteger(amount)) {
-      errors.codAmount = 'COD must be a whole number.';
+  // The area stays optional, but free text must match a suggestion for the zone.
+  if (row.area.trim() && !isKnownArea(zoneName, row.area)) {
+    errors.area = 'Pick a suggested area.';
+  }
+  // Prepaid parcels collect nothing, so the amount field is not rendered at all.
+  if (row.paymentType === 'COD') {
+    if (row.codAmount.trim() === '') {
+      errors.codAmount = 'Add a COD amount (0 is allowed).';
+    } else {
+      const amount = Number(row.codAmount);
+      if (!Number.isFinite(amount) || amount < 0) {
+        errors.codAmount = 'COD must be zero or more.';
+      } else if (!Number.isInteger(amount)) {
+        errors.codAmount = 'COD must be a whole number.';
+      }
     }
   }
   return errors;
+}
+
+function rowIsComplete(row: DraftRow, zoneName: string | null | undefined): boolean {
+  return Object.keys(validateRow(row, zoneName)).length === 0;
 }
 
 export function AddParcelsForm({
@@ -87,6 +121,7 @@ export function AddParcelsForm({
   onRequestRefresh?: () => void;
 }) {
   const counter = useRef(1);
+  const formRef = useRef<HTMLFormElement>(null);
   const [rows, setRows] = useState<DraftRow[]>([blankDraft('row-0')]);
   const [errors, setErrors] = useState<Record<string, RowErrors>>({});
   const [formError, setFormError] = useState<string | null>(null);
@@ -95,15 +130,53 @@ export function AddParcelsForm({
 
   const zoneMap = useMemo(() => new Map(zones.map((zone) => [zone.id, zone.name])), [zones]);
 
-  function updateRow(key: string, field: keyof Omit<DraftRow, 'key'>, value: string) {
+  function updateRow(key: string, field: DraftField, value: string) {
     setRows((current) =>
-      current.map((row) => (row.key === key ? { ...row, [field]: value } : row)),
+      current.map((row) => {
+        if (row.key !== key) return row;
+        // Areas are zone-scoped, so a zone change resets any typed keyword.
+        if (field === 'zoneId') return { ...row, zoneId: value, area: '' };
+        return { ...row, [field]: value };
+      }),
     );
     setErrors((current) => {
-      if (!current[key]?.[field]) return current;
+      if (!current[key]?.[field] && !(field === 'zoneId' && current[key]?.area)) {
+        return current;
+      }
       const next = { ...current };
       const rowErrors = { ...next[key] };
       delete rowErrors[field];
+      if (field === 'zoneId') delete rowErrors.area;
+      if (Object.keys(rowErrors).length === 0) delete next[key];
+      else next[key] = rowErrors;
+      return next;
+    });
+  }
+
+  function setRowAttachments(key: string, attachments: RowAttachments) {
+    setRows((current) =>
+      current.map((row) => (row.key === key ? { ...row, attachments } : row)),
+    );
+  }
+
+  function setPaymentType(key: string, paymentType: PaymentType) {
+    setRows((current) =>
+      current.map((row) =>
+        row.key === key
+          ? {
+              ...row,
+              paymentType,
+              // Prepaid rows carry a zero amount so the payload stays unambiguous.
+              codAmount: paymentType === 'PREPAID' ? '0' : '',
+            }
+          : row,
+      ),
+    );
+    setErrors((current) => {
+      if (!current[key]?.codAmount) return current;
+      const next = { ...current };
+      const rowErrors = { ...next[key] };
+      delete rowErrors.codAmount;
       if (Object.keys(rowErrors).length === 0) delete next[key];
       else next[key] = rowErrors;
       return next;
@@ -132,7 +205,7 @@ export function AddParcelsForm({
 
     const nextErrors: Record<string, RowErrors> = {};
     for (const row of rows) {
-      const rowErrors = validateRow(row);
+      const rowErrors = validateRow(row, zoneMap.get(row.zoneId));
       if (Object.keys(rowErrors).length > 0) nextErrors[row.key] = rowErrors;
     }
 
@@ -140,6 +213,7 @@ export function AddParcelsForm({
       setErrors(nextErrors);
       setFormError('Some consignments need attention. Check the highlighted fields.');
       setSuccess(null);
+      focusFirstInvalidField(nextErrors);
       return;
     }
 
@@ -149,23 +223,79 @@ export function AddParcelsForm({
     setSubmitting(true);
 
     try {
-      const parcels: BulkParcelInput[] = rows.map((row) => ({
-        zoneId: row.zoneId,
-        receiverName: row.receiverName.trim(),
-        receiverPhone: row.receiverPhone.trim(),
-        receiverAddress: row.receiverAddress.trim(),
-        codAmount: Number(row.codAmount),
-      }));
-      const result = await api.createBulkParcels(parcels);
+      const parcels: BulkParcelInput[] = rows.map((row) => {
+        const area = row.area.trim();
+        return {
+          zoneId: row.zoneId,
+          receiverName: row.receiverName.trim(),
+          receiverPhone: row.receiverPhone.trim(),
+          receiverAddress: row.receiverAddress.trim(),
+          ...(area ? { area } : {}),
+          codAmount: row.paymentType === 'PREPAID' ? 0 : Number(row.codAmount),
+          paymentType: row.paymentType,
+        };
+      });
+      const filesByRow = new Map<
+        number,
+        { kind: 'INVOICE' | 'NOTE'; file: File }[]
+      >();
+      rows.forEach((row, index) => {
+        const files: { kind: 'INVOICE' | 'NOTE'; file: File }[] = [];
+        if (row.attachments.invoice) {
+          files.push({ kind: 'INVOICE', file: row.attachments.invoice });
+        }
+        if (row.attachments.note) {
+          files.push({ kind: 'NOTE', file: row.attachments.note });
+        }
+        if (files.length > 0) filesByRow.set(index, files);
+      });
+      const result = await api.createBulkParcels(parcels, filesByRow);
       setSuccess(result);
       setRows([blankDraft(`row-${counter.current++}`)]);
+      toast.success('Batch accepted', {
+        description: `${result.queued} ${result.queued === 1 ? 'parcel' : 'parcels'} queued, live at ${formatClock(result.releaseAt)}.`,
+      });
       onQueued?.(result);
     } catch (cause) {
-      setFormError(errorMessage(cause));
+      const message = errorMessage(cause);
+      setFormError(message);
+      toast.error('Batch not queued', { description: message });
     } finally {
       setSubmitting(false);
     }
   }
+
+  function focusFirstInvalidField(nextErrors: Record<string, RowErrors>) {
+    const firstKey = Object.keys(nextErrors)[0];
+    if (!firstKey) return;
+    const rowErrors = nextErrors[firstKey];
+    const fieldIds: Array<[DraftField, string]> = [
+      ['zoneId', `zone-${firstKey}`],
+      ['receiverName', `name-${firstKey}`],
+      ['receiverPhone', `phone-${firstKey}`],
+      ['receiverAddress', `address-${firstKey}`],
+      ['area', `area-${firstKey}`],
+      ['codAmount', `cod-${firstKey}`],
+    ];
+    const match = fieldIds.find(([field]) => Boolean(rowErrors[field]));
+    if (!match) return;
+    formRef.current?.querySelector<HTMLElement>(`#${match[1]}`)?.focus();
+  }
+
+  const incompleteRows = rows.filter(
+    (row) => !rowIsComplete(row, zoneMap.get(row.zoneId)),
+  ).length;
+  const zonesReady = !zonesLoading && !zonesError;
+  const formReady = incompleteRows === 0 && zonesReady;
+  const disabledHint = zonesLoading
+    ? 'Loading zones\u2026'
+    : zonesError
+      ? 'Zones unavailable. Retry zones to queue this batch.'
+      : incompleteRows > 0
+        ? `${incompleteRows} of ${rows.length} ${
+            incompleteRows === 1 ? 'row is' : 'rows are'
+          } incomplete. Complete every row to queue this batch.`
+        : null;
 
   const totalRowsWithErrors = Object.keys(errors).length;
 
@@ -256,7 +386,7 @@ export function AddParcelsForm({
           </div>
         )}
 
-        <form onSubmit={submit}>
+        <form ref={formRef} onSubmit={submit}>
           <div className="divide-y divide-ink/10">
             {rows.map((row, index) => {
               const rowErrors = errors[row.key];
@@ -268,7 +398,7 @@ export function AddParcelsForm({
                     style={{
                       background:
                         index % 3 === 0
-                          ? '#1457FF'
+                          ? '#B83A2E'
                           : index % 3 === 1
                             ? '#F0642D'
                             : '#17855B',
@@ -392,32 +522,77 @@ export function AddParcelsForm({
                     </div>
 
                     <div className="sm:col-span-4">
-                      <Label htmlFor={`cod-${row.key}`} className="field-label">
-                        COD amount (BDT)
+                      <Label htmlFor={`area-${row.key}`} className="field-label">
+                        Area
                       </Label>
-                      <div className="relative mt-1.5">
-                        <span
-                          aria-hidden="true"
-                          className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-[12px] text-ink-muted"
-                        >
-                          {'\u09f3'}
-                        </span>
-                        <Input
-                          id={`cod-${row.key}`}
-                          className="pl-7 font-mono tabular-nums"
-                          type="number"
-                          min="0"
-                          step="1"
-                          inputMode="numeric"
-                          value={row.codAmount}
-                          onChange={(event) => updateRow(row.key, 'codAmount', event.target.value)}
-                          placeholder="0"
-                          aria-invalid={Boolean(rowErrors?.codAmount) || undefined}
-                          aria-required="true"
-                          disabled={submitting}
-                        />
-                      </div>
+                      <AreaInput
+                        id={`area-${row.key}`}
+                        className="mt-1.5"
+                        value={row.area}
+                        onChange={(value) => updateRow(row.key, 'area', value)}
+                        zoneName={zoneMap.get(row.zoneId)}
+                        disabled={submitting}
+                        ariaInvalid={Boolean(rowErrors?.area)}
+                        placeholder={row.zoneId ? 'Type an area' : 'Choose a zone first'}
+                      />
+                      {row.zoneId &&
+                        row.area.trim() !== '' &&
+                        !isKnownArea(zoneMap.get(row.zoneId), row.area) && (
+                          <p className="mt-1.5 text-[11px] leading-relaxed text-destructive">
+                            Pick a suggested area.
+                          </p>
+                        )}
                     </div>
+
+                    <div className="sm:col-span-4">
+                      <Label htmlFor={`payment-${row.key}`} className="field-label">
+                        Payment
+                      </Label>
+                      <Select
+                        value={row.paymentType}
+                        onValueChange={(value) => setPaymentType(row.key, value as PaymentType)}
+                        disabled={submitting}
+                      >
+                        <SelectTrigger id={`payment-${row.key}`} className="mt-1.5">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="COD">Cash on delivery</SelectItem>
+                          <SelectItem value="PREPAID">Already paid</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      {row.paymentType === 'PREPAID' && (
+                        <p className="mt-1.5 text-[11px] leading-relaxed text-ink-muted">
+                          Already paid. Rider collects nothing.
+                        </p>
+                      )}
+                    </div>
+
+                    {row.paymentType === 'COD' && (
+                      <div className="sm:col-span-4">
+                        <Label htmlFor={`cod-${row.key}`} className="field-label">
+                          COD amount (BDT)
+                        </Label>
+                        <div className="relative mt-1.5">
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute left-3 top-1/2 z-10 -translate-y-1/2 font-mono text-[12px] text-ink-muted"
+                          >
+                            {'\u09f3'}
+                          </span>
+                          <MoneyInput
+                            id={`cod-${row.key}`}
+                            className="pl-7"
+                            value={row.codAmount}
+                            onValueChange={(value) => updateRow(row.key, 'codAmount', value)}
+                            placeholder="0"
+                            aria-invalid={Boolean(rowErrors?.codAmount) || undefined}
+                            aria-required="true"
+                            disabled={submitting}
+                          />
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {rowErrors && (
@@ -433,6 +608,14 @@ export function AddParcelsForm({
                       ))}
                     </ul>
                   )}
+
+                  <div className="mt-3 border-t border-dashed border-ink/10 pt-3">
+                    <AttachmentPicker
+                      value={row.attachments}
+                      onChange={(attachments) => setRowAttachments(row.key, attachments)}
+                      disabled={submitting}
+                    />
+                  </div>
                 </div>
               );
             })}
@@ -458,18 +641,25 @@ export function AddParcelsForm({
                 {MAX_ROWS - rows.length} slots left
               </span>
             </div>
-            <Button type="submit" disabled={submitting || Boolean(zonesError) || zonesLoading}>
-              {submitting ? (
-                <>
-                  <Loader2 className="animate-spin" />
-                  Queueing batch
-                </>
-              ) : (
-                <>
-                  Queue {rows.length} {rows.length === 1 ? 'parcel' : 'parcels'}
-                </>
+            <div className="flex flex-col items-start gap-2 sm:items-end">
+              <Button type="submit" disabled={submitting || !formReady}>
+                {submitting ? (
+                  <>
+                    <Loader2 className="animate-spin" />
+                    Queueing batch
+                  </>
+                ) : (
+                  <>
+                    Queue {rows.length} {rows.length === 1 ? 'parcel' : 'parcels'}
+                  </>
+                )}
+              </Button>
+              {!formReady && disabledHint && (
+                <p className="max-w-[22rem] text-[11px] leading-relaxed text-ink-muted sm:text-right">
+                  {disabledHint}
+                </p>
               )}
-            </Button>
+            </div>
           </div>
         </form>
       </div>

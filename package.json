@@ -4,6 +4,9 @@
   "private": true,
   "packageManager": "pnpm@12.21.0",
   "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:infra": "docker compose up -d --wait postgres redis",
+    "dev:docker": "docker compose up -d && pnpm dev:web",
     "dev:api": "pnpm --filter @carry-me/api start:dev",
     "dev:worker": "pnpm --filter @carry-me/api start:worker:dev",
     "dev:web": "pnpm --filter @carry-me/web dev",

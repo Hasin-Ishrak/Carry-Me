@@ -1,16 +1,26 @@
 import { clearSession, getToken } from './auth';
 import type {
+  AssignmentDeclineReason,
   AuthUser,
   BulkParcelInput,
   BulkParcelResponse,
   DailyReport,
+  ExportQuota,
+  ExportReservation,
+  FailureReasonCode,
   FailedIntakeJob,
   LoginResponse,
+  MerchantAnalytics,
   Parcel,
+  ParcelAttachment,
   ParcelEvent,
   ParcelStatus,
+  QueuedIntakeJob,
+  RiderDeclineNotice,
+  RiderEarnings,
   TrackInfo,
   UpdateParcelInput,
+  UpdateProfileInput,
   User,
   Zone,
 } from './types';
@@ -55,6 +65,12 @@ function extractMessage(body: unknown, status: number): string {
   if (status === 401) return 'Your session has expired. Please sign in again.';
   if (status === 403) return 'You do not have permission to do that.';
   if (status === 404) return 'That record could not be found.';
+  if (status === 409) {
+    return 'This record changed while you were working. Refresh and try again.';
+  }
+  if (status === 429) {
+    return 'Too many requests. Wait a minute, then try again.';
+  }
   if (status >= 500) return 'The dispatch service hit a problem. Try again shortly.';
   return `Request failed (${status}).`;
 }
@@ -70,7 +86,8 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   const headers = new Headers(init.headers);
 
   if (init.body !== undefined && !headers.has('Content-Type')) {
-    headers.set('Content-Type', 'application/json');
+    // FormData must keep the browser-generated multipart boundary.
+    if (!(init.body instanceof FormData)) headers.set('Content-Type', 'application/json');
   }
   if (auth) {
     const token = getToken();
@@ -132,6 +149,53 @@ export const api = {
     return request<User[]>('/users');
   },
 
+  me() {
+    return request<User>('/users/me');
+  },
+
+  updateMe(input: UpdateProfileInput) {
+    return request<User>('/users/me', {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    });
+  },
+
+  changePassword(currentPassword: string, newPassword: string) {
+    return request<{ updated: boolean }>('/users/me/password', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword }),
+    });
+  },
+
+  uploadAvatar(file: File) {
+    const body = new FormData();
+    body.append('avatar', file);
+    return request<User>('/users/me/avatar', { method: 'POST', body });
+  },
+
+  listAttachments(parcelId: string) {
+    return request<ParcelAttachment[]>(
+      `/parcels/${encodeURIComponent(parcelId)}/attachments`,
+    );
+  },
+
+  uploadAttachment(parcelId: string, kind: 'INVOICE' | 'NOTE', file: File) {
+    const body = new FormData();
+    body.append('kind', kind);
+    body.append('file', file);
+    return request<ParcelAttachment>(
+      `/parcels/${encodeURIComponent(parcelId)}/attachments`,
+      { method: 'POST', body },
+    );
+  },
+
+  deleteAttachment(parcelId: string, attachmentId: string) {
+    return request<{ removed: boolean }>(
+      `/parcels/${encodeURIComponent(parcelId)}/attachments/${encodeURIComponent(attachmentId)}`,
+      { method: 'DELETE' },
+    );
+  },
+
   listParcels() {
     return request<Parcel[]>('/parcels');
   },
@@ -144,11 +208,26 @@ export const api = {
     return request<ParcelEvent[]>(`/parcels/${encodeURIComponent(id)}/events`);
   },
 
-  createBulkParcels(parcels: BulkParcelInput[]) {
-    return request<BulkParcelResponse>('/parcels/bulk', {
-      method: 'POST',
-      body: JSON.stringify({ parcels }),
-    });
+  createBulkParcels(
+    parcels: BulkParcelInput[],
+    filesByRow?: Map<number, { kind: 'INVOICE' | 'NOTE'; file: File }[]>,
+  ) {
+    const hasFiles = filesByRow && [...filesByRow.values()].some((files) => files.length > 0);
+    if (!hasFiles) {
+      return request<BulkParcelResponse>('/parcels/bulk', {
+        method: 'POST',
+        body: JSON.stringify({ parcels }),
+      });
+    }
+
+    const body = new FormData();
+    body.append('parcels', JSON.stringify(parcels));
+    for (const [index, files] of filesByRow ?? []) {
+      for (const item of files) {
+        body.append(`row-${index}-${item.kind}`, item.file);
+      }
+    }
+    return request<BulkParcelResponse>('/parcels/bulk', { method: 'POST', body });
   },
 
   updateParcel(id: string, input: UpdateParcelInput) {
@@ -164,6 +243,12 @@ export const api = {
     });
   },
 
+  approveParcel(id: string) {
+    return request<Parcel>(`/parcels/${encodeURIComponent(id)}/approve`, {
+      method: 'POST',
+    });
+  },
+
   assignParcel(id: string, riderId: string) {
     return request<unknown>(`/parcels/${encodeURIComponent(id)}/assign`, {
       method: 'POST',
@@ -171,10 +256,42 @@ export const api = {
     });
   },
 
-  setParcelStatus(id: string, status: ParcelStatus, note?: string) {
+  acceptParcel(id: string) {
+    return request<Parcel>(`/parcels/${encodeURIComponent(id)}/accept`, {
+      method: 'POST',
+    });
+  },
+
+  declineParcel(id: string, reason: AssignmentDeclineReason, note?: string) {
+    return request<Parcel>(`/parcels/${encodeURIComponent(id)}/decline`, {
+      method: 'POST',
+      body: JSON.stringify({ reason, ...(note?.trim() ? { note: note.trim() } : {}) }),
+    });
+  },
+
+  listRiderDeclines() {
+    return request<RiderDeclineNotice[]>('/admin/rider-declines');
+  },
+
+  clearRiderDeclines() {
+    return request<{ cleared: boolean }>('/admin/rider-declines', {
+      method: 'DELETE',
+    });
+  },
+
+  setParcelStatus(
+    id: string,
+    status: ParcelStatus,
+    note?: string,
+    reasonCode?: FailureReasonCode,
+  ) {
     return request<Parcel>(`/parcels/${encodeURIComponent(id)}/status`, {
       method: 'POST',
-      body: JSON.stringify(note ? { status, note } : { status }),
+      body: JSON.stringify({
+        status,
+        ...(note ? { note } : {}),
+        ...(reasonCode ? { reasonCode } : {}),
+      }),
     });
   },
 
@@ -182,8 +299,35 @@ export const api = {
     return request<DailyReport[]>('/reports/daily');
   },
 
+  analytics(days = 30) {
+    return request<MerchantAnalytics>(`/reports/analytics?days=${days}`);
+  },
+
+  riderEarnings(days = 30) {
+    return request<RiderEarnings>(`/reports/rider-earnings?days=${days}`);
+  },
+
+  exportQuota() {
+    return request<ExportQuota>('/reports/export-quota');
+  },
+
+  reserveExport() {
+    return request<ExportReservation>('/reports/export-quota', { method: 'POST' });
+  },
+
+  releaseExport(id: string) {
+    return request<ExportQuota & { released: boolean }>(
+      `/reports/export-quota/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    );
+  },
+
   listFailedIntake() {
     return request<FailedIntakeJob[]>('/admin/intake/failed');
+  },
+
+  listQueuedIntake() {
+    return request<QueuedIntakeJob[]>('/admin/intake/queued');
   },
 
   track(trackingNo: string) {

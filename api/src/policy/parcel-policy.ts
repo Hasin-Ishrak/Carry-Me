@@ -27,6 +27,7 @@ export type ParcelAction =
   | { kind: 'read' }
   | { kind: 'editReceiver' }
   | { kind: 'cancel' }
+  | { kind: 'approve' }
   | { kind: 'assign'; rider: RiderCandidate }
   | { kind: 'changeStatus'; target: ParcelStatus };
 
@@ -56,13 +57,14 @@ export function can(
     case 'cancel':
       return ownsParcel && parcel.status === 'PENDING';
 
+    case 'approve':
+      return isAdmin && parcel.status === 'PENDING';
+
     case 'assign':
-      return (
-        isAdmin &&
-        action.rider.role === 'RIDER' &&
-        action.rider.zoneId !== null &&
-        action.rider.zoneId === parcel.zoneId
-      );
+      // Dispatch may cross zone boundaries; the UI warns and the event note
+      // records it. Reassignment waits until the current offer is declined or
+      // expires, which returns the parcel to APPROVED.
+      return isAdmin && parcel.status === 'APPROVED' && action.rider.role === 'RIDER';
 
     case 'changeStatus':
       return assignedToRider && canRiderTransition(parcel.status, action.target);

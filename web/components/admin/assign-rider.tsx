@@ -1,51 +1,95 @@
 'use client';
 
-import { useState } from 'react';
-import { Check, Loader2 } from 'lucide-react';
+import { Check, Loader2, UserPlus } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
-import { api, errorMessage } from '@/lib/api';
-import { isTerminal, parcelTrackingNo } from '@/lib/status';
+import { isTerminal, parcelTrackingNo, statusMeta } from '@/lib/status';
 import type { Parcel, User } from '@/lib/types';
 
-export function AssignRider({
+/**
+ * Register cell for the rider assignment column. It shows the next step and
+ * opens the approve or assign dialog; those dialogs own the API calls.
+ */
+function offerCountdown(expiresAt: string | null | undefined, now: number): string | null {
+  if (!expiresAt) return null;
+  const expires = new Date(expiresAt).getTime();
+  if (!Number.isFinite(expires)) return null;
+  const remainingSeconds = Math.max(0, Math.ceil((expires - now) / 1000));
+  const minutes = Math.floor(remainingSeconds / 60);
+  const seconds = remainingSeconds % 60;
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+
+export function AssignmentCell({
   parcel,
   riders,
   ridersLoading,
   ridersError,
-  onAssigned,
+  onOpen,
+  onApprove,
+  approving,
+  now,
 }: {
   parcel: Parcel;
   riders: User[];
   ridersLoading?: boolean;
   ridersError?: string | null;
-  onAssigned: (parcel: Parcel, rider: User) => void;
+  onOpen: (parcel: Parcel) => void;
+  onApprove: (parcel: Parcel) => void;
+  approving?: boolean;
+  now?: number;
 }) {
-  const [selected, setSelected] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [justAssigned, setJustAssigned] = useState(false);
-
-  const parcelZoneId = parcel.zoneId ?? parcel.zone?.id ?? null;
-  const zoneRiders = riders.filter(
-    (rider) => rider.role === 'RIDER' && rider.zoneId && rider.zoneId === parcelZoneId,
-  );
   const currentRider =
     riders.find((rider) => rider.id === parcel.riderId) ?? parcel.rider ?? null;
+  const riderName = currentRider?.name ?? 'Unassigned';
+  const rosterBlocked = Boolean(ridersError);
+  const rosterLoading = Boolean(ridersLoading) && riders.length === 0;
+
+  const assignButton = (
+    label: string,
+    variant: 'default' | 'outline' = 'outline',
+    forcedDisabled = false,
+  ) => (
+    <Button
+      type="button"
+      size="xs"
+      variant={variant}
+      onClick={() => onOpen(parcel)}
+      disabled={forcedDisabled || rosterBlocked || rosterLoading}
+      aria-label={`${label} for waybill ${parcelTrackingNo(parcel)}`}
+    >
+      <UserPlus />
+      {label}
+    </Button>
+  );
+
+  if (parcel.status === 'PENDING') {
+    return (
+      <div className="w-full max-w-[230px] text-left">
+        <p className="truncate text-[12px] font-medium text-ink-muted">{riderName}</p>
+        <p className="mt-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-ink-muted">
+          Approve first
+        </p>
+        <div className="mt-1.5">
+          <Button
+            type="button"
+            size="xs"
+            onClick={() => onApprove(parcel)}
+            disabled={approving}
+            aria-label={`Approve waybill ${parcelTrackingNo(parcel)}`}
+          >
+            {approving ? <Loader2 className="animate-spin" /> : <Check />}
+            Approve
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   if (isTerminal(parcel.status)) {
     return (
       <div className="text-left">
-        <p className="text-[12px] font-medium text-ink">
-          {currentRider?.name ?? 'Unassigned'}
-        </p>
+        <p className="truncate text-[12px] font-medium text-ink-muted">{riderName}</p>
         <p className="mt-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-ink-muted">
           Assignment locked
         </p>
@@ -53,100 +97,55 @@ export function AssignRider({
     );
   }
 
-  if (ridersLoading) {
+  if (parcel.status === 'ASSIGNED') {
+    const countdown = offerCountdown(parcel.offerExpiresAt, now ?? Date.now());
     return (
-      <p className="max-w-[180px] text-left font-mono text-[9px] uppercase leading-relaxed tracking-[0.06em] text-ink-muted">
-        Loading roster…
-      </p>
-    );
-  }
-
-  if (ridersError) {
-    return (
-      <p className="max-w-[180px] text-left font-mono text-[9px] uppercase leading-relaxed tracking-[0.06em] text-destructive">
-        Rider list unavailable
-      </p>
-    );
-  }
-
-  if (zoneRiders.length === 0) {
-    return (
-      <div className="text-left">
-        <p className="text-[12px] font-medium text-ink">
-          {currentRider?.name ?? 'Unassigned'}
+      <div className="w-full max-w-[230px] text-left">
+        <p className="truncate text-[12px] font-medium text-ink">
+          Waiting for rider: {riderName}
         </p>
-        <p className="mt-0.5 max-w-[170px] text-[10px] leading-snug text-ink-muted">
-          No riders rostered in this zone.
+        <div className="mt-1.5">{assignButton('Reassign', 'outline', true)}</div>
+        <p className="mt-1 text-[10px] leading-snug text-ink-muted">
+          Reassign unlocks if the rider declines or the offer expires
         </p>
-      </div>
-    );
-  }
-
-  async function assign() {
-    if (!selected || busy) return;
-    const rider = zoneRiders.find((item) => item.id === selected);
-    if (!rider) return;
-
-    setBusy(true);
-    setError(null);
-    try {
-      await api.assignParcel(parcel.id, rider.id);
-      onAssigned(parcel, rider);
-      setSelected('');
-      setJustAssigned(true);
-      window.setTimeout(() => setJustAssigned(false), 2400);
-    } catch (cause) {
-      setError(errorMessage(cause));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <div className="w-full max-w-[240px] text-left">
-      <div className="flex items-center justify-between gap-2">
-        <p className="truncate text-[11px] font-medium text-ink">
-          {currentRider?.name ?? 'Unassigned'}
-        </p>
-        {justAssigned && (
-          <span className="inline-flex items-center gap-1 font-mono text-[8px] uppercase tracking-[0.08em] text-delivery-dark">
-            <Check className="h-3 w-3" />
-            Set
-          </span>
+        {countdown !== null && (
+          <p className="mt-0.5 font-mono text-[9px] tabular-nums uppercase tracking-[0.08em] text-ink-muted">
+            Offer expires in {countdown}
+          </p>
         )}
       </div>
-      <div className="mt-1.5 flex items-center gap-1.5">
-        <Select value={selected || undefined} onValueChange={setSelected} disabled={busy}>
-          <SelectTrigger
-            className="h-8 min-w-0 flex-1 px-2 text-[11px]"
-            aria-label={`Assign a rider to waybill ${parcelTrackingNo(parcel)}`}
-          >
-            <SelectValue placeholder={currentRider ? 'Reassign' : 'Choose rider'} />
-          </SelectTrigger>
-          <SelectContent>
-            {zoneRiders.map((rider) => (
-              <SelectItem key={rider.id} value={rider.id}>
-                {rider.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <Button
-          type="button"
-          size="xs"
-          variant={selected ? 'default' : 'outline'}
-          onClick={() => void assign()}
-          disabled={!selected || busy}
-          aria-label={`Confirm rider assignment for ${parcelTrackingNo(parcel)}`}
-        >
-          {busy ? <Loader2 className="animate-spin" /> : 'Assign'}
-        </Button>
-      </div>
-      {error && (
-        <p className="mt-1.5 text-[10px] leading-snug text-destructive" aria-live="polite">
-          {error}
+    );
+  }
+
+  if (parcel.status === 'APPROVED') {
+    return (
+      <div className="w-full max-w-[230px] text-left">
+        <p className="truncate text-[12px] font-medium text-ink">Awaiting rider</p>
+        <p className="mt-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-ink-muted">
+          {currentRider ? `Offered to ${riderName}` : 'Approved · no offer sent'}
         </p>
-      )}
+        <div className="mt-1.5">{assignButton('Assign rider')}</div>
+        {rosterBlocked && (
+          <p className="mt-1 font-mono text-[8px] uppercase tracking-[0.08em] text-destructive">
+            Rider roster unavailable
+          </p>
+        )}
+        {!rosterBlocked && rosterLoading && (
+          <p className="mt-1 font-mono text-[8px] uppercase tracking-[0.08em] text-ink-muted">
+            Loading roster…
+          </p>
+        )}
+      </div>
+    );
+  }
+
+  // Picked up, out for delivery, failed: the rider is locked in for this leg.
+  return (
+    <div className="text-left">
+      <p className="truncate text-[12px] font-medium text-ink">{riderName}</p>
+      <p className="mt-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-ink-muted">
+        {statusMeta(parcel.status).label}
+      </p>
     </div>
   );
 }
