@@ -61,12 +61,12 @@ export function can(
       return isAdmin && parcel.status === 'PENDING';
 
     case 'assign':
+      // Dispatch may cross zone boundaries; the UI warns and the event note
+      // records it. Same zone is the recommended default, not a hard rule.
       return (
         isAdmin &&
         (parcel.status === 'APPROVED' || parcel.status === 'ASSIGNED') &&
-        action.rider.role === 'RIDER' &&
-        action.rider.zoneId !== null &&
-        action.rider.zoneId === parcel.zoneId
+        action.rider.role === 'RIDER'
       );
 
     case 'changeStatus':

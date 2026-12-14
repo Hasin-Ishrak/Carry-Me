@@ -242,6 +242,18 @@ export interface FailedIntakeJob {
   timestamp?: number | string | null;
 }
 
+export interface QueuedIntakeJob {
+  id: string;
+  trackingNo: string;
+  receiverName: string;
+  zoneId: string;
+  area: string | null;
+  queuedAt: string;
+  releaseAt: string;
+  attemptsMade: number;
+  state: 'waiting' | 'delayed';
+}
+
 export interface TrackEvent {
   status: ParcelStatus;
   reasonCode?: FailureReasonCode | null;

@@ -17,6 +17,12 @@ export class AdminController {
     return this.queues.getFailedIntakeJobs();
   }
 
+  @Get('intake/queued')
+  @Roles('ADMIN')
+  queuedIntake() {
+    return this.queues.getQueuedIntakeJobs();
+  }
+
   @Get('rider-declines')
   @Roles('ADMIN')
   riderDeclines() {

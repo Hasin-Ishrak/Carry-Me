@@ -334,31 +334,31 @@ describe('parcel policy', () => {
       ).toBe(false);
     });
 
-    it('rejects a rider from another zone', () => {
+    it('allows a rider from another zone on approved and assigned parcels', () => {
       expect(
         can(
           admin,
           { kind: 'assign', rider: otherZoneRider },
           parcel({ status: 'APPROVED' }),
         ),
-      ).toBe(false);
+      ).toBe(true);
       expect(
         can(
           admin,
           { kind: 'assign', rider: otherZoneRider },
           parcel({ status: 'ASSIGNED' }),
         ),
-      ).toBe(false);
+      ).toBe(true);
     });
 
-    it('rejects a rider with no zone', () => {
+    it('allows a rider with no zone', () => {
       expect(
         can(
           admin,
           { kind: 'assign', rider: { id: 'rider-3', role: 'RIDER', zoneId: null } },
           parcel({ status: 'APPROVED' }),
         ),
-      ).toBe(false);
+      ).toBe(true);
     });
 
     it('rejects a candidate who is not a rider', () => {

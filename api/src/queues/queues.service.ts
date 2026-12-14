@@ -25,6 +25,19 @@ import {
   type ScheduleJobData,
 } from './queue.constants';
 
+/** Intake jobs that exist only in Redis, before any parcel row is written. */
+export interface QueuedIntakeJob {
+  id: string;
+  trackingNo: string;
+  receiverName: string;
+  zoneId: string;
+  area: string | null;
+  queuedAt: string;
+  releaseAt: string;
+  attemptsMade: number;
+  state: 'waiting' | 'delayed';
+}
+
 @Injectable()
 export class QueuesService implements OnModuleDestroy {
   private readonly logger = new Logger(QueuesService.name);
@@ -208,6 +221,38 @@ export class QueuesService implements OnModuleDestroy {
       attemptsMade: job.attemptsMade,
       timestamp: job.timestamp,
     }));
+  }
+
+  /** CONCEPT: Queue introspection - admin sees intake jobs before they become parcels. */
+  async getQueuedIntakeJobs(): Promise<QueuedIntakeJob[]> {
+    const [waiting, delayed] = await Promise.all([
+      this.intakeQueue.getWaiting(0, 100),
+      this.intakeQueue.getDelayed(0, 100),
+    ]);
+
+    const mapJob = (
+      job: (typeof waiting)[number],
+      state: 'waiting' | 'delayed',
+    ): QueuedIntakeJob => {
+      const data = (job.data ?? {}) as Partial<IntakeJobData>;
+      const delayMs = Number(job.opts.delay ?? 0);
+      return {
+        id: job.id ?? '',
+        trackingNo: data.trackingNo ?? '',
+        receiverName: data.receiverName ?? '',
+        zoneId: data.zoneId ?? '',
+        area: data.area ?? null,
+        queuedAt: new Date(job.timestamp).toISOString(),
+        releaseAt: new Date(job.timestamp + delayMs).toISOString(),
+        attemptsMade: job.attemptsMade,
+        state,
+      };
+    };
+
+    return [
+      ...waiting.map((job) => mapJob(job, 'waiting')),
+      ...delayed.map((job) => mapJob(job, 'delayed')),
+    ].sort((a, b) => a.releaseAt.localeCompare(b.releaseAt));
   }
 
   async onModuleDestroy(): Promise<void> {

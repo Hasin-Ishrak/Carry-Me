@@ -15,6 +15,7 @@ import type {
   ParcelAttachment,
   ParcelEvent,
   ParcelStatus,
+  QueuedIntakeJob,
   RiderDeclineNotice,
   TrackInfo,
   UpdateParcelInput,
@@ -318,6 +319,10 @@ export const api = {
 
   listFailedIntake() {
     return request<FailedIntakeJob[]>('/admin/intake/failed');
+  },
+
+  listQueuedIntake() {
+    return request<QueuedIntakeJob[]>('/admin/intake/queued');
   },
 
   track(trackingNo: string) {

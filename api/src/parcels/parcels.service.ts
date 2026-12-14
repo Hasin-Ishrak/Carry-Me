@@ -296,17 +296,20 @@ export class ParcelsService {
     };
     if (!can(user, { kind: 'assign', rider: candidate }, parcel)) {
       throw new ForbiddenException(
-        'Riders can only be assigned to approved parcels in their own zone',
+        'Only dispatch can assign an approved parcel to a rider',
       );
     }
 
+    // CONCEPT: ABAC - dispatch may cross zones after confirming the warning.
+    const crossZone = rider.zoneId !== null && rider.zoneId !== parcel.zoneId;
+    const zoneNote = crossZone ? ' (cross-zone, confirmed by dispatch)' : '';
     let updated: Parcel | null = null;
 
     if (parcel.status === 'APPROVED') {
       updated = await this.statusService.changeStatus(id, 'ASSIGNED', {
         source: 'admin',
         actorId: user.id,
-        note: `Assignment offered to ${rider.name}`,
+        note: `Assignment offered to ${rider.name}${zoneNote}`,
         expectedStatus: 'APPROVED',
         riderId: rider.id,
       });
@@ -321,7 +324,7 @@ export class ParcelsService {
           parcelId: id,
           status: 'ASSIGNED',
           actorId: user.id,
-          note: 'Assignment re-offered to another rider',
+          note: `Assignment re-offered to ${rider.name}${zoneNote}`,
         });
       }
       updated = row ?? null;
@@ -336,6 +339,7 @@ export class ParcelsService {
       trackingNo: updated.trackingNo,
       riderId: rider.id,
       reassigned: parcel.status === 'ASSIGNED',
+      crossZone,
     });
 
     return updated;

@@ -1,9 +1,11 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Boxes, Check, CircleAlert, Clock, Eye, Loader2, RefreshCw, X } from 'lucide-react';
 
-import { AssignRider } from '@/components/admin/assign-rider';
+import { ArrivingSoon } from '@/components/admin/arriving-soon';
+import { AssignRiderDialog } from '@/components/admin/assign-rider-dialog';
+import { AssignmentCell } from '@/components/admin/assign-rider';
 import { FailedIntake } from '@/components/admin/failed-intake';
 import { RegisterTable } from '@/components/admin/register-table';
 import { RiderDeclineBanner } from '@/components/admin/rider-decline-banner';
@@ -49,7 +51,14 @@ import {
   paymentTypeOf,
   statusMeta,
 } from '@/lib/status';
-import type { FailedIntakeJob, Parcel, ParcelStatus, User, Zone } from '@/lib/types';
+import type {
+  FailedIntakeJob,
+  Parcel,
+  ParcelStatus,
+  QueuedIntakeJob,
+  User,
+  Zone,
+} from '@/lib/types';
 
 type RegisterTab = 'active' | 'successful' | 'exceptions';
 
@@ -63,6 +72,19 @@ const ACTIVE_STATUSES: ParcelStatus[] = [
 const SUCCESS_STATUSES: ParcelStatus[] = ['DELIVERED'];
 const EXCEPTION_STATUSES: ParcelStatus[] = ['FAILED', 'RETURNED', 'CANCELLED'];
 const FRESH_WINDOW_MS = 2 * 60 * 60 * 1000;
+const BOARD_POLL_MS = 10_000;
+const RELEASE_REFRESH_MS = 5_000;
+
+/** Coarse "time since the last successful sweep" label. */
+function updatedAgo(lastUpdated: number, now: number): string {
+  const seconds = Math.max(Math.round((now - lastUpdated) / 1000), 0);
+  if (seconds < 5) return 'just now';
+  if (seconds < 60) return `${seconds}s ago`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours}h ago`;
+}
 
 function parcelTime(parcel: Parcel): number {
   const time = new Date(parcel.createdAt).getTime();
@@ -112,21 +134,26 @@ function AdminWorkspace() {
   const users = useApiResource<User[]>(api.listUsers, []);
   const zones = useApiResource<Zone[]>(api.listZones, []);
   const intake = useApiResource<FailedIntakeJob[]>(api.listFailedIntake, []);
+  const queue = useApiResource<QueuedIntakeJob[]>(api.listQueuedIntake, []);
 
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [viewing, setViewing] = useState<Parcel | null>(null);
   const [approveTarget, setApproveTarget] = useState<Parcel | null>(null);
+  const [assignTarget, setAssignTarget] = useState<Parcel | null>(null);
   const [approvingId, setApprovingId] = useState<string | null>(null);
+  const [lastUpdated, setLastUpdated] = useState<number | null>(null);
+  const [now, setNow] = useState<number>(() => Date.now());
   const [registerTab, setRegisterTab] = useState<RegisterTab>('active');
   const [declineRefreshKey, setDeclineRefreshKey] = useState(0);
   const [failureReasons, setFailureReasons] = useState<
     Record<string, { label: string; note: string | null }>
   >({});
   const requestedReasons = useRef<Set<string>>(new Set());
+  const syncing = useRef(false);
+  const lastReleaseRefresh = useRef(0);
   const riders = useMemo(() => users.data.filter((user) => user.role === 'RIDER'), [users.data]);
 
-  const now = Date.now();
   const activeParcels = useMemo(
     () =>
       parcels.data
@@ -189,6 +216,85 @@ function AdminWorkspace() {
     });
   }, [parcels.data, registerTab]);
 
+  const queuedJobs = queue.data;
+
+  // Silent sweep. Polling must never blank the register or flash an error
+  // banner, so every resource reload skips its loading/error reset.
+  const syncBoard = useCallback(async () => {
+    if (syncing.current) return;
+    syncing.current = true;
+    try {
+      await Promise.all([
+        parcels.reload({ silent: true }),
+        users.reload({ silent: true }),
+        zones.reload({ silent: true }),
+        intake.reload({ silent: true }),
+        queue.reload({ silent: true }),
+      ]);
+      setLastUpdated(Date.now());
+    } finally {
+      syncing.current = false;
+    }
+  }, [parcels.reload, users.reload, zones.reload, intake.reload, queue.reload]);
+
+  const dialogsOpen = Boolean(viewing || approveTarget || assignTarget);
+
+  // Poll the board every 10s, and on focus/visibility return. A dialog pauses
+  // the sweep so a half-finished decision is never pulled out from under it.
+  useEffect(() => {
+    if (dialogsOpen) return;
+
+    const tick = () => {
+      if (document.visibilityState !== 'visible') return;
+      void syncBoard();
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') void syncBoard();
+    };
+
+    const timer = window.setInterval(tick, BOARD_POLL_MS);
+    window.addEventListener('focus', tick);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', tick);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [dialogsOpen, syncBoard]);
+
+  // Countdowns need a 1s clock; an idle board only needs a slow one to keep
+  // the "Updated … ago" label honest.
+  useEffect(() => {
+    setNow(Date.now());
+    const timer = window.setInterval(
+      () => setNow(Date.now()),
+      queuedJobs.length > 0 ? 1_000 : 5_000,
+    );
+    return () => window.clearInterval(timer);
+  }, [queuedJobs.length]);
+
+  const initialSettled =
+    !parcels.loading && !users.loading && !zones.loading && !intake.loading && !queue.loading;
+
+  useEffect(() => {
+    if (initialSettled && lastUpdated === null) setLastUpdated(Date.now());
+  }, [initialSettled, lastUpdated]);
+
+  // A queued job reaching its release time means the worker is about to turn it
+  // into a parcel. Pull the board and the queue, at most once per 5s.
+  useEffect(() => {
+    if (queuedJobs.length === 0) return;
+    const released = queuedJobs.some((job) => new Date(job.releaseAt).getTime() <= now);
+    if (!released) return;
+
+    const stamp = Date.now();
+    if (stamp - lastReleaseRefresh.current < RELEASE_REFRESH_MS) return;
+    lastReleaseRefresh.current = stamp;
+    void syncBoard();
+  }, [now, queuedJobs, syncBoard]);
+
   const stats = useMemo(() => {
     const awaiting = parcels.data.filter((parcel) => parcel.status === 'PENDING').length;
     const awaitingRider = parcels.data.filter((parcel) => parcel.status === 'APPROVED').length;
@@ -209,7 +315,8 @@ function AdminWorkspace() {
       users.reload(),
       zones.reload(),
       intake.reload(),
-    ]);
+      queue.reload(),
+    ]).then(() => setLastUpdated(Date.now()));
   };
 
   function handleAssigned(parcel: Parcel, rider: User) {
@@ -232,6 +339,7 @@ function AdminWorkspace() {
     );
     // A fast decline can land right after the assignment; pull the notice feed.
     setDeclineRefreshKey((value) => value + 1);
+    void users.reload({ silent: true });
   }
 
   async function approveParcel(parcel: Parcel) {
@@ -244,7 +352,9 @@ function AdminWorkspace() {
         current.map((item) => (item.id === parcel.id ? { ...item, ...updated } : item)),
       );
       setApproveTarget(null);
-      setNotice(`${parcelTrackingNo(parcel)} approved and waiting for rider assignment.`);
+      setNotice(`${parcelTrackingNo(parcel)} approved. Use Assign rider to send the offer.`);
+      // Approval changes the dispatch counters on the roster view.
+      void users.reload({ silent: true });
     } catch (cause) {
       setActionError(errorMessage(cause));
       setApproveTarget(null);
@@ -254,12 +364,12 @@ function AdminWorkspace() {
   }
 
   const assignCell = (parcel: Parcel) => (
-    <AssignRider
+    <AssignmentCell
       parcel={parcel}
       riders={riders}
       ridersLoading={users.loading && users.data.length === 0}
       ridersError={users.error}
-      onAssigned={handleAssigned}
+      onOpen={(target) => setAssignTarget(target)}
     />
   );
 
@@ -535,19 +645,26 @@ function AdminWorkspace() {
         title="All parcels, one route view"
         description="Every consignment in the network, the rider roster by zone, and the exceptions that need a human decision."
         actions={
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={refreshAll}
-            disabled={parcels.loading || users.loading || zones.loading || intake.loading}
-          >
-            {parcels.loading || users.loading || zones.loading || intake.loading ? (
-              <Loader2 className="animate-spin" />
-            ) : (
-              <RefreshCw />
-            )}
-            Refresh board
-          </Button>
+          <div className="flex flex-wrap items-center justify-end gap-3">
+            <span className="font-mono text-[9px] uppercase tracking-[0.08em] text-ink-muted">
+              {lastUpdated ? `Updated ${updatedAgo(lastUpdated, now)}` : 'Syncing board…'}
+            </span>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={refreshAll}
+              disabled={
+                parcels.loading || users.loading || zones.loading || intake.loading || queue.loading
+              }
+            >
+              {parcels.loading || users.loading || zones.loading || intake.loading || queue.loading ? (
+                <Loader2 className="animate-spin" />
+              ) : (
+                <RefreshCw />
+              )}
+              Refresh board
+            </Button>
+          </div>
         }
       >
         <StatStrip items={stats} className="mt-6" />
@@ -559,9 +676,21 @@ function AdminWorkspace() {
             id="all-parcels-heading"
             eyebrow="Manifest"
             title="Parcel register"
-            description="Active work, completed deliveries and exceptions sit in separate tabs. Assign open parcels to a rider rostered in the same zone; final parcels are locked."
+            description="Active work, completed deliveries and exceptions sit in separate tabs. Assignment lists riders in the parcel zone first; a rider from another zone is allowed after you confirm. Final parcels are locked."
             actions={<Badge variant="secondary">{parcels.data.length} total</Badge>}
           />
+
+          {queue.data.length > 0 && (
+            <div className="mt-4">
+              <ArrivingSoon jobs={queue.data} zones={zones.data} now={now} />
+            </div>
+          )}
+
+          {queue.error && queue.data.length === 0 && (
+            <p className="mt-4 text-[11px] leading-relaxed text-destructive">
+              Queued intake unavailable: {queue.error}
+            </p>
+          )}
 
           <div className="mt-4 space-y-3">
             {notice && (
@@ -865,7 +994,7 @@ function AdminWorkspace() {
             <AlertDialogTitle>Approve this order?</AlertDialogTitle>
             <AlertDialogDescription>
               {approveTarget
-                ? `Waybill ${parcelTrackingNo(approveTarget)} will move to Approved and wait for a rider assignment. The merchant and customer will see the approval. Choose a rider from the register once it clears.`
+                ? `Waybill ${parcelTrackingNo(approveTarget)} will move to Approved and wait for a rider assignment. The merchant and customer will see the approval. Use Assign rider in the register to send the offer.`
                 : ''}
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -884,6 +1013,17 @@ function AdminWorkspace() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <AssignRiderDialog
+        parcel={assignTarget}
+        open={Boolean(assignTarget)}
+        riders={riders}
+        zones={zones.data}
+        onOpenChange={(open) => {
+          if (!open) setAssignTarget(null);
+        }}
+        onAssigned={handleAssigned}
+      />
 
       <ParcelDetailSheet
         parcel={viewing}

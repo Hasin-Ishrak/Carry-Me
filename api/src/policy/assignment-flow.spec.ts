@@ -70,13 +70,30 @@ describe('assignment flow policy', () => {
       }
     });
 
-    it('rejects a rider from another zone, including on re-offer', () => {
+    it('allows a rider from another zone, including on re-offer', () => {
       expect(
         can(admin, { kind: 'assign', rider: otherZoneRider }, parcel({ status: 'APPROVED' })),
-      ).toBe(false);
+      ).toBe(true);
       expect(
         can(admin, { kind: 'assign', rider: otherZoneRider }, parcel({ status: 'ASSIGNED' })),
-      ).toBe(false);
+      ).toBe(true);
+    });
+
+    it('allows a rider with no zone', () => {
+      expect(
+        can(
+          admin,
+          { kind: 'assign', rider: { id: 'rider-3', role: 'RIDER', zoneId: null } },
+          parcel({ status: 'APPROVED' }),
+        ),
+      ).toBe(true);
+      expect(
+        can(
+          admin,
+          { kind: 'assign', rider: { id: 'rider-3', role: 'RIDER', zoneId: null } },
+          parcel({ status: 'ASSIGNED' }),
+        ),
+      ).toBe(true);
     });
 
     it('rejects a candidate who is not a rider', () => {
