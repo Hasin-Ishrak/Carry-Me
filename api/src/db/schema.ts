@@ -10,7 +10,12 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core';
 
-import type { ParcelStatus, Role } from '../common/domain';
+import type {
+  FailureReason,
+  ParcelStatus,
+  PaymentType,
+  Role,
+} from '../common/domain';
 
 const timestamptz = (name: string) =>
   timestamp(name, { withTimezone: true, mode: 'date' });
@@ -50,6 +55,7 @@ export const parcels = pgTable(
     receiverPhone: text('receiver_phone').notNull(),
     receiverAddress: text('receiver_address').notNull(),
     codAmount: integer('cod_amount').notNull(),
+    paymentType: text('payment_type').$type<PaymentType>().notNull().default('COD'),
     status: text('status').$type<ParcelStatus>().notNull().default('PENDING'),
     attempts: integer('attempts').notNull().default(0),
     isDelayed: boolean('is_delayed').notNull().default(false),
@@ -74,6 +80,7 @@ export const parcelEvents = pgTable(
     status: text('status').$type<ParcelStatus>().notNull(),
     actorId: uuid('actor_id').references(() => users.id, { onDelete: 'set null' }),
     note: text('note'),
+    reasonCode: text('reason_code').$type<FailureReason | null>(),
     createdAt: timestamptz('created_at').notNull().defaultNow(),
   },
   (table) => [index('parcel_events_parcel_id_idx').on(table.parcelId)],
@@ -87,9 +94,14 @@ export const merchantDailySummaries = pgTable(
       .notNull()
       .references(() => users.id),
     date: date('date', { mode: 'string' }).notNull(),
+    totalOrders: integer('total_orders').notNull().default(0),
+    prepaidOrders: integer('prepaid_orders').notNull().default(0),
     delivered: integer('delivered').notNull().default(0),
     failed: integer('failed').notNull().default(0),
     codCollected: integer('cod_collected').notNull().default(0),
+    revenue: integer('revenue').notNull().default(0),
+    topZone: text('top_zone'),
+    topZoneOrders: integer('top_zone_orders').notNull().default(0),
   },
   (table) => [
     uniqueIndex('merchant_daily_summaries_merchant_date_unique').on(

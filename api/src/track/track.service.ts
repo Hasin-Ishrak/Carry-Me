@@ -1,7 +1,7 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { asc, eq } from 'drizzle-orm';
 
-import type { ParcelStatus } from '../common/domain';
+import type { FailureReason, ParcelStatus } from '../common/domain';
 import { db } from '../db/client';
 import { parcelEvents, parcels } from '../db/schema';
 import { RedisService } from '../redis/redis.service';
@@ -9,6 +9,7 @@ import { RedisService } from '../redis/redis.service';
 interface TrackEvent {
   status: ParcelStatus;
   note: string | null;
+  reasonCode: FailureReason | null;
   createdAt: Date;
 }
 
@@ -41,6 +42,7 @@ export class TrackService {
       .select({
         status: parcelEvents.status,
         note: parcelEvents.note,
+        reasonCode: parcelEvents.reasonCode,
         createdAt: parcelEvents.createdAt,
       })
       .from(parcelEvents)

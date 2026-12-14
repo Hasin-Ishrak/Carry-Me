@@ -10,6 +10,7 @@ import { eq } from 'drizzle-orm';
 import {
   canTransition,
   isFinalStatus,
+  type FailureReason,
   type ParcelSource,
   type ParcelStatus,
 } from '../common/domain';
@@ -24,6 +25,9 @@ export interface ChangeStatusOptions {
   note?: string | null;
   /** Jobs pass the state they expect; a mismatch is a no-op instead of an error. */
   expectedStatus?: ParcelStatus;
+  /** Jobs that accept more than one current state list them here. */
+  expectedStatuses?: ParcelStatus[];
+  reasonCode?: FailureReason | null;
 }
 
 @Injectable()
@@ -53,6 +57,13 @@ export class ParcelStatusService {
         return null;
       }
 
+      if (
+        options.expectedStatuses &&
+        !options.expectedStatuses.includes(parcel.status)
+      ) {
+        return null;
+      }
+
       if (isFinalStatus(parcel.status)) {
         throw new BadRequestException('Parcel is already in a final state');
       }
@@ -74,6 +85,12 @@ export class ParcelStatusService {
         );
       }
 
+      if (to === 'FAILED' && options.reasonCode == null) {
+        throw new BadRequestException(
+          'Choose a failure reason before marking this attempt failed.',
+        );
+      }
+
       const attempts = to === 'FAILED' ? parcel.attempts + 1 : parcel.attempts;
 
       const [row] = await tx
@@ -92,6 +109,7 @@ export class ParcelStatusService {
         status: to,
         actorId: options.actorId,
         note: options.note ?? null,
+        reasonCode: options.reasonCode ?? null,
       });
 
       return row;

@@ -8,7 +8,12 @@ import {
 import { randomInt } from 'node:crypto';
 import { and, asc, desc, eq, inArray, notInArray } from 'drizzle-orm';
 
-import { FINAL_STATUSES, type AuthUser, type ParcelStatus } from '../common/domain';
+import {
+  FINAL_STATUSES,
+  type AuthUser,
+  type FailureReason,
+  type ParcelStatus,
+} from '../common/domain';
 import { localYYMMDD, nextIntakeBoundary } from '../common/time';
 import { db } from '../db/client';
 import { parcelEvents, parcels, users, zones, type Parcel } from '../db/schema';
@@ -61,6 +66,7 @@ export class ParcelsService {
       } while (used.has(trackingNo));
       used.add(trackingNo);
 
+      const paymentType = row.paymentType ?? 'COD';
       return {
         trackingNo,
         merchantId: user.id,
@@ -68,7 +74,9 @@ export class ParcelsService {
         receiverName: row.receiverName.trim(),
         receiverPhone: row.receiverPhone.trim(),
         receiverAddress: row.receiverAddress.trim(),
-        codAmount: row.codAmount,
+        // PREPAID parcels never collect cash on delivery.
+        codAmount: paymentType === 'PREPAID' ? 0 : row.codAmount,
+        paymentType,
       };
     });
 
@@ -96,6 +104,7 @@ export class ParcelsService {
         status: parcelEvents.status,
         actorId: parcelEvents.actorId,
         note: parcelEvents.note,
+        reasonCode: parcelEvents.reasonCode,
         createdAt: parcelEvents.createdAt,
       })
       .from(parcelEvents)
@@ -151,6 +160,22 @@ export class ParcelsService {
     return updated;
   }
 
+  async approve(user: AuthUser, id: string) {
+    const parcel = await this.findReadable(user, id);
+    if (!can(user, { kind: 'approve' }, parcel)) {
+      throw new ForbiddenException('Only pending parcels can be approved by dispatch');
+    }
+
+    const updated = await this.statusService.changeStatus(id, 'APPROVED', {
+      source: 'admin',
+      actorId: user.id,
+      note: 'Approved by dispatch',
+      expectedStatus: 'PENDING',
+    });
+    if (!updated) throw new ConflictException('Parcel is no longer pending');
+    return updated;
+  }
+
   async assign(user: AuthUser, id: string, riderId: string) {
     const parcel = await this.findReadable(user, id);
 
@@ -195,6 +220,7 @@ export class ParcelsService {
     id: string,
     target: ParcelStatus,
     note?: string,
+    reasonCode?: FailureReason,
   ) {
     const parcel = await this.findReadable(user, id);
     if (!can(user, { kind: 'changeStatus', target }, parcel)) {
@@ -205,6 +231,7 @@ export class ParcelsService {
       source: 'rider',
       actorId: user.id,
       note: note ?? null,
+      reasonCode: reasonCode ?? null,
       expectedStatus: parcel.status,
     });
     if (!updated) throw new ConflictException('Parcel status changed; refresh and try again');

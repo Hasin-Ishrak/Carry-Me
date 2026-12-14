@@ -34,10 +34,12 @@ export class ScheduleWorker implements OnModuleDestroy {
             source: 'scheduler',
             actorId: null,
             note: 'Auto-cancelled after pickup timeout',
-            expectedStatus: 'PENDING',
+            expectedStatuses: ['PENDING', 'APPROVED'],
           });
           if (!changed) {
-            this.logger.log(`Skipped pickup timeout for ${parcelId}: no longer PENDING`);
+            this.logger.log(
+              `Skipped pickup timeout for ${parcelId}: no longer PENDING or APPROVED`,
+            );
           }
           return;
         }

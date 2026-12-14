@@ -1,3 +1,5 @@
+import type { PaymentType } from '../common/domain';
+
 export const QUEUE_INTAKE = 'parcel-intake';
 export const QUEUE_SCHEDULE = 'parcel-schedule';
 
@@ -13,6 +15,7 @@ export interface IntakeJobData {
   receiverPhone: string;
   receiverAddress: string;
   codAmount: number;
+  paymentType: PaymentType;
 }
 
 export interface ScheduleJobData {

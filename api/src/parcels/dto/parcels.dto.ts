@@ -14,7 +14,13 @@ import {
   ValidateNested,
 } from 'class-validator';
 
-import { RIDER_REQUESTABLE_STATUSES, type ParcelStatus } from '../../common/domain';
+import {
+  FAILURE_REASON_CODES,
+  RIDER_REQUESTABLE_STATUSES,
+  type FailureReason,
+  type ParcelStatus,
+  type PaymentType,
+} from '../../common/domain';
 
 export class BulkParcelRowDto {
   @IsUUID()
@@ -37,6 +43,10 @@ export class BulkParcelRowDto {
   @IsNotEmpty()
   @MaxLength(500)
   receiverAddress!: string;
+
+  @IsOptional()
+  @IsIn(['COD', 'PREPAID'])
+  paymentType?: PaymentType;
 
   @IsInt()
   @Min(0)
@@ -88,4 +98,8 @@ export class ChangeParcelStatusDto {
   @IsString()
   @MaxLength(240)
   note?: string;
+
+  @IsOptional()
+  @IsIn(FAILURE_REASON_CODES as unknown as string[])
+  reasonCode?: FailureReason;
 }

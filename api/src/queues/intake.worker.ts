@@ -30,6 +30,8 @@ export class IntakeWorker implements OnModuleDestroy {
       QUEUE_INTAKE,
       async (job) => {
         let timeoutParcelId: string | null = null;
+        const paymentType = job.data.paymentType ?? 'COD';
+        const codAmount = paymentType === 'PREPAID' ? 0 : job.data.codAmount;
 
         await db.transaction(async (tx) => {
           const [parcel] = await tx
@@ -41,7 +43,8 @@ export class IntakeWorker implements OnModuleDestroy {
               receiverName: job.data.receiverName,
               receiverPhone: job.data.receiverPhone,
               receiverAddress: job.data.receiverAddress,
-              codAmount: job.data.codAmount,
+              codAmount,
+              paymentType,
               status: 'PENDING',
             })
             // ON CONFLICT (tracking_no) DO NOTHING keeps redeliveries idempotent.
@@ -55,7 +58,9 @@ export class IntakeWorker implements OnModuleDestroy {
               .from(parcels)
               .where(eq(parcels.trackingNo, job.data.trackingNo))
               .limit(1);
-            if (existing?.status === 'PENDING') timeoutParcelId = existing.id;
+            if (existing?.status === 'PENDING' || existing?.status === 'APPROVED') {
+              timeoutParcelId = existing.id;
+            }
             return;
           }
 

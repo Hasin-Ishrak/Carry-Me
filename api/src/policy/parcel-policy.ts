@@ -27,6 +27,7 @@ export type ParcelAction =
   | { kind: 'read' }
   | { kind: 'editReceiver' }
   | { kind: 'cancel' }
+  | { kind: 'approve' }
   | { kind: 'assign'; rider: RiderCandidate }
   | { kind: 'changeStatus'; target: ParcelStatus };
 
@@ -55,6 +56,9 @@ export function can(
 
     case 'cancel':
       return ownsParcel && parcel.status === 'PENDING';
+
+    case 'approve':
+      return isAdmin && parcel.status === 'PENDING';
 
     case 'assign':
       return (

@@ -61,7 +61,7 @@ export class QueuesService implements OnModuleDestroy {
     this.logger.log(`Queued ${jobs.length} intake job(s) for ${releaseAt.toISOString()}`);
   }
 
-  /** CONCEPT: Scheduler - fixed job id, fires once if the parcel is still PENDING. */
+  /** CONCEPT: Scheduler - fixed job id, fires once if the parcel is still uncollected. */
   async schedulePickupTimeout(parcelId: string): Promise<void> {
     const hours = envNumber('PICKUP_TIMEOUT_HOURS', 48);
     await this.scheduleQueue.add(

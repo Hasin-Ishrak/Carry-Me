@@ -60,6 +60,15 @@ export class ParcelsController {
     return this.parcelsService.updateReceiver(user, id, dto);
   }
 
+  @Post(':id/approve')
+  @Roles('ADMIN')
+  approve(
+    @CurrentUser() user: AuthUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    return this.parcelsService.approve(user, id);
+  }
+
   @Post(':id/cancel')
   @Roles('MERCHANT')
   cancel(
@@ -86,6 +95,12 @@ export class ParcelsController {
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: ChangeParcelStatusDto,
   ) {
-    return this.parcelsService.changeStatus(user, id, dto.status, dto.note);
+    return this.parcelsService.changeStatus(
+      user,
+      id,
+      dto.status,
+      dto.note,
+      dto.reasonCode,
+    );
   }
 }
