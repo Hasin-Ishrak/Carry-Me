@@ -3,6 +3,7 @@
 import { useMemo, useState } from 'react';
 import {
   CircleAlert,
+  Eye,
   Loader2,
   MapPin,
   Phone,
@@ -17,7 +18,9 @@ import { EmptyState } from '@/components/empty-state';
 import { ErrorState } from '@/components/error-state';
 import { ManifestSkeleton } from '@/components/manifest-skeleton';
 import { ManifestTable, type ManifestColumn } from '@/components/manifest-table';
+import { OrderTimeline } from '@/components/order-timeline';
 import { PageHeader } from '@/components/page-header';
+import { ParcelDetailSheet } from '@/components/parcel-detail-sheet';
 import { SectionHeading } from '@/components/section-heading';
 import { StatStrip } from '@/components/stat-strip';
 import { StatusBadge } from '@/components/status-badge';
@@ -27,19 +30,37 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { useApiResource } from '@/hooks/use-api-resource';
 import { useAuthGuard } from '@/hooks/use-auth-guard';
 import { api, errorMessage } from '@/lib/api';
 import { formatMoney } from '@/lib/format';
 import {
+  collectibleAmount,
+  FAILURE_REASON_CODES,
+  FAILURE_REASON_META,
+  failureReasonLabel,
   parcelTrackingNo,
   parcelZoneName,
+  paymentTypeOf,
   RIDER_ACTION_LABEL,
   RIDER_NOTE_ACTIONS,
   RIDER_TRANSITIONS,
   statusMeta,
 } from '@/lib/status';
-import type { AuthUser, Parcel, ParcelStatus, Zone } from '@/lib/types';
+import type {
+  AuthUser,
+  FailureReasonCode,
+  Parcel,
+  ParcelStatus,
+  Zone,
+} from '@/lib/types';
 
 interface NoteTarget {
   parcel: Parcel;
@@ -56,12 +77,15 @@ function RiderWorkspace() {
   const parcels = useApiResource<Parcel[]>(api.listParcels, []);
   const zones = useApiResource<Zone[]>(api.listZones, []);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [viewing, setViewing] = useState<Parcel | null>(null);
   const [noteTarget, setNoteTarget] = useState<NoteTarget | null>(null);
   const [note, setNote] = useState('');
+  const [reasonCode, setReasonCode] = useState<FailureReasonCode | ''>('');
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   const stats = useMemo(() => {
+    const ready = parcels.data.filter((parcel) => parcel.status === 'APPROVED').length;
     const active = parcels.data.filter(
       (parcel) => parcel.status === 'PICKED_UP' || parcel.status === 'OUT_FOR_DELIVERY',
     ).length;
@@ -71,13 +95,23 @@ function RiderWorkspace() {
     ).length;
     return [
       { label: 'Assigned stops', value: parcels.data.length, tone: 'default' as const },
+      { label: 'Ready for pickup', value: ready, tone: 'route' as const },
       { label: 'Active run', value: active, tone: 'route' as const },
       { label: 'Delivered', value: delivered, tone: 'delivery' as const },
       { label: 'Exceptions', value: issues, tone: 'signal' as const },
     ];
   }, [parcels.data]);
 
-  async function submitStatus(parcel: Parcel, status: ParcelStatus, noteText?: string) {
+  async function submitStatus(
+    parcel: Parcel,
+    status: ParcelStatus,
+    noteText?: string,
+    failureReason?: FailureReasonCode,
+  ) {
+    if (status === 'FAILED' && !failureReason) {
+      setActionError('Choose a failure reason before confirming the failed attempt.');
+      return;
+    }
     setBusyId(parcel.id);
     setActionError(null);
     setNotice(null);
@@ -86,12 +120,14 @@ function RiderWorkspace() {
         parcel.id,
         status,
         noteText?.trim() || undefined,
+        failureReason,
       );
       parcels.setData((current) =>
         current.map((item) => (item.id === parcel.id ? { ...item, ...updated } : item)),
       );
       setNoteTarget(null);
       setNote('');
+      setReasonCode('');
       setNotice(
         `${parcelTrackingNo(parcel)} updated to ${statusMeta(updated.status).label.toLowerCase()}.`,
       );
@@ -108,6 +144,7 @@ function RiderWorkspace() {
     if (RIDER_NOTE_ACTIONS.includes(status)) {
       setNoteTarget({ parcel, status });
       setNote('');
+      setReasonCode('');
       return;
     }
     void submitStatus(parcel, status);
@@ -159,16 +196,30 @@ function RiderWorkspace() {
     {
       id: 'cod',
       header: 'Collect',
-      render: (parcel) => (
-        <span className="font-mono text-[12px] tabular-nums text-ink">
-          {formatMoney(parcel.codAmount)}
-        </span>
-      ),
+      render: (parcel) =>
+        paymentTypeOf(parcel) === 'PREPAID' ? (
+          <div>
+            <span className="text-[12px] font-semibold text-delivery-dark">Prepaid</span>
+            <p className="mt-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-ink-muted">
+              No collection
+            </p>
+          </div>
+        ) : (
+          <span className="font-mono text-[12px] tabular-nums text-ink">
+            {formatMoney(collectibleAmount(parcel))}
+          </span>
+        ),
     },
     {
       id: 'status',
       header: 'Status',
-      render: (parcel) => <StatusBadge status={parcel.status} />,
+      mobileSpan: 2,
+      render: (parcel) => (
+        <div className="space-y-2">
+          <StatusBadge status={parcel.status} />
+          <OrderTimeline status={parcel.status} compact className="max-w-[310px]" />
+        </div>
+      ),
     },
   ];
 
@@ -276,10 +327,41 @@ function RiderWorkspace() {
                   onSubmit={(event) => {
                     event.preventDefault();
                     if (!noteTarget) return;
-                    void submitStatus(noteTarget.parcel, noteTarget.status, note);
+                    void submitStatus(
+                      noteTarget.parcel,
+                      noteTarget.status,
+                      note,
+                      reasonCode || undefined,
+                    );
                   }}
                   className="space-y-3"
                 >
+                  <div className="space-y-1.5">
+                    <Label htmlFor="rider-reason" className="field-label">
+                      Failure reason (required)
+                    </Label>
+                    <Select
+                      value={reasonCode || undefined}
+                      onValueChange={(value) => setReasonCode(value as FailureReasonCode)}
+                      disabled={busyId === noteTarget.parcel.id}
+                    >
+                      <SelectTrigger id="rider-reason" aria-required="true">
+                        <SelectValue placeholder="Choose why the attempt failed" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {FAILURE_REASON_CODES.map((code) => (
+                          <SelectItem key={code} value={code}>
+                            {FAILURE_REASON_META[code].label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    {reasonCode && (
+                      <p className="text-[11px] leading-relaxed text-ink-muted">
+                        {FAILURE_REASON_META[reasonCode].hint}
+                      </p>
+                    )}
+                  </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="rider-note" className="field-label">
                       Note (optional)
@@ -301,6 +383,7 @@ function RiderWorkspace() {
                       onClick={() => {
                         setNoteTarget(null);
                         setNote('');
+                        setReasonCode('');
                       }}
                       disabled={busyId === noteTarget.parcel.id}
                     >
@@ -310,7 +393,10 @@ function RiderWorkspace() {
                       type="submit"
                       variant={noteTarget.status === 'FAILED' ? 'destructive' : 'secondary'}
                       size="sm"
-                      disabled={busyId === noteTarget.parcel.id}
+                      disabled={
+                        busyId === noteTarget.parcel.id ||
+                        (noteTarget.status === 'FAILED' && !reasonCode)
+                      }
                     >
                       {busyId === noteTarget.parcel.id ? (
                         <Loader2 className="animate-spin" />
@@ -360,16 +446,40 @@ function RiderWorkspace() {
                 minWidthClass="min-w-[940px]"
                 renderActions={(parcel) => {
                   const transitions = transitionsFor(parcel);
+                  const lockedLabel =
+                    parcel.status === 'PENDING'
+                      ? 'Awaiting approval'
+                      : parcel.status === 'FAILED'
+                        ? 'With dispatch'
+                        : 'Run closed';
                   if (transitions.length === 0) {
                     return (
-                      <span className="font-mono text-[9px] uppercase tracking-[0.1em] text-ink-muted">
-                        Run closed
-                      </span>
+                      <div className="flex flex-wrap items-center justify-end gap-1.5">
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          onClick={() => setViewing(parcel)}
+                        >
+                          <Eye />
+                          View
+                        </Button>
+                        <span className="font-mono text-[9px] uppercase tracking-[0.1em] text-ink-muted">
+                          {lockedLabel}
+                        </span>
+                      </div>
                     );
                   }
 
                   return (
                     <div className="flex flex-wrap items-center justify-end gap-1.5">
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        onClick={() => setViewing(parcel)}
+                      >
+                        <Eye />
+                        View
+                      </Button>
                       {transitions.map((status) => {
                         const isNoteAction = RIDER_NOTE_ACTIONS.includes(status);
                         return (
@@ -400,6 +510,14 @@ function RiderWorkspace() {
           )}
         </div>
       </div>
+
+      <ParcelDetailSheet
+        parcel={viewing}
+        open={Boolean(viewing)}
+        onOpenChange={(open) => {
+          if (!open) setViewing(null);
+        }}
+      />
     </>
   );
 }

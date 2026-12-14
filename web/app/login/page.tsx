@@ -11,7 +11,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { api, errorMessage } from '@/lib/api';
+import { api, ApiError, errorMessage } from '@/lib/api';
 import { getStoredUser, getToken, roleHome, setSession } from '@/lib/auth';
 import { monthStamp } from '@/lib/format';
 
@@ -23,6 +23,11 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const emailValue = email.trim();
+  // Shape check only: the server remains the authority on whether the account exists.
+  const emailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailValue);
+  const canSubmit = emailValid && password.length > 0;
 
   useEffect(() => {
     const token = getToken();
@@ -36,7 +41,7 @@ export default function LoginPage() {
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submitting) return;
+    if (submitting || !canSubmit) return;
 
     setSubmitting(true);
     setError(null);
@@ -48,7 +53,11 @@ export default function LoginPage() {
       setSession(response.accessToken, response.user);
       router.replace(roleHome(response.user.role));
     } catch (cause) {
-      setError(errorMessage(cause));
+      setError(
+        cause instanceof ApiError && cause.status === 401
+          ? 'Email or password is incorrect. Check the address and try again.'
+          : errorMessage(cause),
+      );
       setSubmitting(false);
     }
   }
@@ -201,7 +210,7 @@ export default function LoginPage() {
                 </div>
               </div>
 
-              <Button type="submit" size="lg" className="w-full" disabled={submitting}>
+              <Button type="submit" size="lg" className="w-full" disabled={submitting || !canSubmit}>
                 {submitting ? (
                   <>
                     <Loader2 className="animate-spin" />

@@ -2,12 +2,22 @@ export type Role = 'ADMIN' | 'MERCHANT' | 'RIDER';
 
 export type ParcelStatus =
   | 'PENDING'
+  | 'APPROVED'
   | 'PICKED_UP'
   | 'OUT_FOR_DELIVERY'
   | 'DELIVERED'
   | 'FAILED'
   | 'RETURNED'
   | 'CANCELLED';
+
+export type PaymentType = 'COD' | 'PREPAID';
+
+export type FailureReasonCode =
+  | 'RECEIVER_UNAVAILABLE'
+  | 'WRONG_ADDRESS'
+  | 'REFUSED'
+  | 'PAYMENT_ISSUE'
+  | 'OTHER';
 
 export interface AuthUser {
   id: string;
@@ -57,6 +67,7 @@ export interface Parcel {
   receiverPhone?: string | null;
   receiverAddress: string;
   codAmount: number | string;
+  paymentType?: PaymentType;
   attempts?: number;
   isDelayed?: boolean;
   createdAt: string;
@@ -67,6 +78,7 @@ export interface Parcel {
 export interface ParcelEvent {
   id?: string;
   status: ParcelStatus;
+  reasonCode?: FailureReasonCode | null;
   note?: string | null;
   createdAt: string;
 }
@@ -77,6 +89,7 @@ export interface BulkParcelInput {
   receiverPhone: string;
   receiverAddress: string;
   codAmount: number;
+  paymentType: PaymentType;
 }
 
 export interface BulkParcelResponse {
@@ -93,10 +106,16 @@ export interface UpdateParcelInput {
 export interface DailyReport {
   id: string;
   merchantId: string;
+  merchantName?: string | null;
   date: string;
+  totalOrders: number;
   delivered: number;
   failed: number;
+  prepaidOrders?: number;
+  revenue: number | string;
   codCollected: number | string;
+  topZone?: string | null;
+  topZoneOrders?: number;
 }
 
 export interface FailedIntakeJob {
@@ -113,6 +132,7 @@ export interface FailedIntakeJob {
 
 export interface TrackEvent {
   status: ParcelStatus;
+  reasonCode?: FailureReasonCode | null;
   note?: string | null;
   createdAt: string;
 }

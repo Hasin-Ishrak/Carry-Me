@@ -4,6 +4,7 @@ import type {
   BulkParcelInput,
   BulkParcelResponse,
   DailyReport,
+  FailureReasonCode,
   FailedIntakeJob,
   LoginResponse,
   Parcel,
@@ -55,6 +56,12 @@ function extractMessage(body: unknown, status: number): string {
   if (status === 401) return 'Your session has expired. Please sign in again.';
   if (status === 403) return 'You do not have permission to do that.';
   if (status === 404) return 'That record could not be found.';
+  if (status === 409) {
+    return 'This record changed while you were working. Refresh and try again.';
+  }
+  if (status === 429) {
+    return 'Too many requests. Wait a minute, then try again.';
+  }
   if (status >= 500) return 'The dispatch service hit a problem. Try again shortly.';
   return `Request failed (${status}).`;
 }
@@ -164,6 +171,12 @@ export const api = {
     });
   },
 
+  approveParcel(id: string) {
+    return request<Parcel>(`/parcels/${encodeURIComponent(id)}/approve`, {
+      method: 'POST',
+    });
+  },
+
   assignParcel(id: string, riderId: string) {
     return request<unknown>(`/parcels/${encodeURIComponent(id)}/assign`, {
       method: 'POST',
@@ -171,10 +184,19 @@ export const api = {
     });
   },
 
-  setParcelStatus(id: string, status: ParcelStatus, note?: string) {
+  setParcelStatus(
+    id: string,
+    status: ParcelStatus,
+    note?: string,
+    reasonCode?: FailureReasonCode,
+  ) {
     return request<Parcel>(`/parcels/${encodeURIComponent(id)}/status`, {
       method: 'POST',
-      body: JSON.stringify(note ? { status, note } : { status }),
+      body: JSON.stringify({
+        status,
+        ...(note ? { note } : {}),
+        ...(reasonCode ? { reasonCode } : {}),
+      }),
     });
   },
 

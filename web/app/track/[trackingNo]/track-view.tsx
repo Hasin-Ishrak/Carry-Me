@@ -6,6 +6,7 @@ import { MapPin, PackageSearch, RefreshCw, ScanLine } from 'lucide-react';
 
 import { EmptyState } from '@/components/empty-state';
 import { ErrorState } from '@/components/error-state';
+import { OrderTimeline } from '@/components/order-timeline';
 import { ParcelJourney } from '@/components/parcel-journey';
 import { SectionHeading } from '@/components/section-heading';
 import { StatusBadge } from '@/components/status-badge';
@@ -14,7 +15,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { useApiResource } from '@/hooks/use-api-resource';
 import { api } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
-import { statusMeta } from '@/lib/status';
+import { failureReasonLabel, statusMeta } from '@/lib/status';
 import type { TrackInfo } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -79,6 +80,11 @@ function Timeline({ data }: { data: TrackInfo }) {
                     {formatDateTime(event.createdAt)}
                   </time>
                 </div>
+                {event.reasonCode && (
+                  <p className="mt-1 text-[13px] font-medium leading-relaxed text-signal-dark">
+                    {failureReasonLabel(event.reasonCode)}
+                  </p>
+                )}
                 <p className="mt-1 text-[13px] leading-relaxed text-ink-muted">
                   {event.note?.trim() ? event.note : meta.description}
                 </p>
@@ -266,6 +272,10 @@ export function TrackView({ trackingNo }: { trackingNo: string }) {
       )}
 
       <ParcelJourney status={data.status} trackingNo={data.trackingNo} />
+
+      <section aria-label="Order progress">
+        <OrderTimeline status={data.status} />
+      </section>
 
       <section aria-labelledby="timeline-heading">
         <SectionHeading

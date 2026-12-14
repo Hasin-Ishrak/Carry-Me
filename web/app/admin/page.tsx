@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { Boxes, Clock, Loader2, RefreshCw, X } from 'lucide-react';
+import { Boxes, Check, CircleAlert, Clock, Eye, Loader2, RefreshCw, X } from 'lucide-react';
 
 import { AssignRider } from '@/components/admin/assign-rider';
 import { FailedIntake } from '@/components/admin/failed-intake';
@@ -11,24 +11,39 @@ import { EmptyState } from '@/components/empty-state';
 import { ErrorState } from '@/components/error-state';
 import { ManifestSkeleton } from '@/components/manifest-skeleton';
 import { ManifestTable, type ManifestColumn } from '@/components/manifest-table';
+import { OrderTimeline } from '@/components/order-timeline';
 import { PageHeader } from '@/components/page-header';
+import { ParcelDetailSheet } from '@/components/parcel-detail-sheet';
 import { SectionHeading } from '@/components/section-heading';
 import { StatStrip } from '@/components/stat-strip';
 import { StatusBadge } from '@/components/status-badge';
 import { TrackingLink } from '@/components/tracking-link';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useApiResource } from '@/hooks/use-api-resource';
 import { useAuthGuard } from '@/hooks/use-auth-guard';
-import { api } from '@/lib/api';
+import { api, errorMessage } from '@/lib/api';
 import { formatDateTime, formatDuration, formatMoney } from '@/lib/format';
 import {
+  collectibleAmount,
   delayedFor,
   isDelayed,
   isTerminal,
   parcelTrackingNo,
   parcelZoneName,
+  paymentLabel,
+  paymentTypeOf,
 } from '@/lib/status';
 import type { FailedIntakeJob, Parcel, User, Zone } from '@/lib/types';
 
@@ -39,6 +54,10 @@ function AdminWorkspace() {
   const intake = useApiResource<FailedIntakeJob[]>(api.listFailedIntake, []);
 
   const [notice, setNotice] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [viewing, setViewing] = useState<Parcel | null>(null);
+  const [approveTarget, setApproveTarget] = useState<Parcel | null>(null);
+  const [approvingId, setApprovingId] = useState<string | null>(null);
   const riders = useMemo(() => users.data.filter((user) => user.role === 'RIDER'), [users.data]);
 
   const now = Date.now();
@@ -60,11 +79,13 @@ function AdminWorkspace() {
   );
 
   const stats = useMemo(() => {
+    const awaiting = parcels.data.filter((parcel) => parcel.status === 'PENDING').length;
     const unassigned = parcels.data.filter(
       (parcel) => !isTerminal(parcel.status) && !parcel.riderId,
     ).length;
     return [
       { label: 'In network', value: parcels.data.length, tone: 'default' as const },
+      { label: 'Awaiting approval', value: awaiting, tone: 'muted' as const },
       { label: 'Unassigned', value: unassigned, tone: 'route' as const },
       { label: 'Delayed', value: delayed.length, tone: 'signal' as const },
       { label: 'Intake errors', value: intake.data.length, tone: 'signal' as const },
@@ -93,6 +114,25 @@ function AdminWorkspace() {
       ),
     );
     setNotice(`${parcelTrackingNo(parcel)} assigned to ${rider.name}.`);
+  }
+
+  async function approveParcel(parcel: Parcel) {
+    setApprovingId(parcel.id);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const updated = await api.approveParcel(parcel.id);
+      parcels.setData((current) =>
+        current.map((item) => (item.id === parcel.id ? { ...item, ...updated } : item)),
+      );
+      setApproveTarget(null);
+      setNotice(`${parcelTrackingNo(parcel)} approved and ready for pickup.`);
+    } catch (cause) {
+      setActionError(errorMessage(cause));
+      setApproveTarget(null);
+    } finally {
+      setApprovingId(null);
+    }
   }
 
   const assignCell = (parcel: Parcel) => (
@@ -152,7 +192,13 @@ function AdminWorkspace() {
     {
       id: 'status',
       header: 'Status',
-      render: (parcel) => <StatusBadge status={parcel.status} />,
+      mobileSpan: 2,
+      render: (parcel) => (
+        <div className="space-y-2">
+          <StatusBadge status={parcel.status} />
+          <OrderTimeline status={parcel.status} compact className="max-w-[310px]" />
+        </div>
+      ),
     },
     {
       id: 'assign',
@@ -162,11 +208,18 @@ function AdminWorkspace() {
     },
     {
       id: 'cod',
-      header: 'COD',
+      header: 'Payment',
       render: (parcel) => (
-        <span className="font-mono text-[12px] tabular-nums text-ink">
-          {formatMoney(parcel.codAmount)}
-        </span>
+        <div>
+          <span className="font-mono text-[12px] tabular-nums text-ink">
+            {paymentTypeOf(parcel) === 'PREPAID'
+              ? 'Prepaid'
+              : formatMoney(collectibleAmount(parcel))}
+          </span>
+          <p className="mt-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-ink-muted">
+            {paymentLabel(paymentTypeOf(parcel))}
+          </p>
+        </div>
       ),
     },
     {
@@ -279,6 +332,23 @@ function AdminWorkspace() {
                 </AlertDescription>
               </Alert>
             )}
+            {actionError && (
+              <Alert variant="destructive">
+                <CircleAlert />
+                <AlertTitle>Could not update this parcel</AlertTitle>
+                <AlertDescription className="flex items-center justify-between gap-3">
+                  <span>{actionError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setActionError(null)}
+                    aria-label="Dismiss error"
+                    className="text-destructive hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-route"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </AlertDescription>
+              </Alert>
+            )}
 
             {users.error && (
               <ErrorState
@@ -326,7 +396,33 @@ function AdminWorkspace() {
                   rows={sortedParcels}
                   columns={parcelColumns}
                   caption="All network parcels with rider assignment"
-                  minWidthClass="min-w-[1080px]"
+                  minWidthClass="min-w-[1220px]"
+                  renderActions={(parcel) => (
+                    <div className="flex flex-wrap items-center justify-end gap-1.5">
+                      {parcel.status === 'PENDING' && (
+                        <Button
+                          size="xs"
+                          onClick={() => setApproveTarget(parcel)}
+                          disabled={approvingId === parcel.id}
+                        >
+                          {approvingId === parcel.id ? (
+                            <Loader2 className="animate-spin" />
+                          ) : (
+                            <Check />
+                          )}
+                          Approve
+                        </Button>
+                      )}
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        onClick={() => setViewing(parcel)}
+                      >
+                        <Eye />
+                        View
+                      </Button>
+                    </div>
+                  )}
                 />
               </>
             )}
@@ -406,6 +502,45 @@ function AdminWorkspace() {
           </div>
         </section>
       </div>
+
+      <AlertDialog
+        open={Boolean(approveTarget)}
+        onOpenChange={(open) => {
+          if (!open) setApproveTarget(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Approve this order?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {approveTarget
+                ? `Waybill ${parcelTrackingNo(approveTarget)} will move to Ready for pickup. The merchant and customer will see the approval. The rider can collect it after approval.`
+                : ''}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={Boolean(approvingId)}>Keep pending</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={Boolean(approvingId)}
+              onClick={(event) => {
+                event.preventDefault();
+                if (approveTarget) void approveParcel(approveTarget);
+              }}
+            >
+              {approvingId ? <Loader2 className="animate-spin" /> : <Check />}
+              Approve order
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <ParcelDetailSheet
+        parcel={viewing}
+        open={Boolean(viewing)}
+        onOpenChange={(open) => {
+          if (!open) setViewing(null);
+        }}
+      />
     </>
   );
 }

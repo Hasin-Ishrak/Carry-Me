@@ -2,12 +2,14 @@
 
 import { useMemo, useRef, useState, type FormEvent } from 'react';
 import { CircleAlert, Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { toast } from 'sonner';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { MoneyInput } from '@/components/ui/money-input';
 import {
   Select,
   SelectContent,
@@ -18,7 +20,7 @@ import {
 import { api, errorMessage } from '@/lib/api';
 import { formatClock } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import type { BulkParcelInput, BulkParcelResponse, Zone } from '@/lib/types';
+import type { BulkParcelInput, BulkParcelResponse, PaymentType, Zone } from '@/lib/types';
 
 interface DraftRow {
   key: string;
@@ -27,6 +29,7 @@ interface DraftRow {
   receiverPhone: string;
   receiverAddress: string;
   codAmount: string;
+  paymentType: PaymentType;
 }
 
 type RowErrors = Partial<Record<keyof Omit<DraftRow, 'key'>, string>>;
@@ -41,6 +44,7 @@ function blankDraft(key: string): DraftRow {
     receiverPhone: '',
     receiverAddress: '',
     codAmount: '',
+    paymentType: 'COD',
   };
 }
 
@@ -50,6 +54,7 @@ const FIELD_LABELS: Record<keyof Omit<DraftRow, 'key'>, string> = {
   receiverPhone: 'receiver phone',
   receiverAddress: 'delivery address',
   codAmount: 'COD amount',
+  paymentType: 'payment',
 };
 
 function validateRow(row: DraftRow): RowErrors {
@@ -58,17 +63,24 @@ function validateRow(row: DraftRow): RowErrors {
   if (!row.receiverName.trim()) errors.receiverName = 'Add the receiver name.';
   if (!row.receiverPhone.trim()) errors.receiverPhone = 'Add the receiver phone.';
   if (!row.receiverAddress.trim()) errors.receiverAddress = 'Add the delivery address.';
-  if (row.codAmount.trim() === '') {
-    errors.codAmount = 'Add a COD amount (0 is allowed).';
-  } else {
-    const amount = Number(row.codAmount);
-    if (!Number.isFinite(amount) || amount < 0) {
-      errors.codAmount = 'COD must be zero or more.';
-    } else if (!Number.isInteger(amount)) {
-      errors.codAmount = 'COD must be a whole number.';
+  // Prepaid parcels collect nothing, so the amount field is not rendered at all.
+  if (row.paymentType === 'COD') {
+    if (row.codAmount.trim() === '') {
+      errors.codAmount = 'Add a COD amount (0 is allowed).';
+    } else {
+      const amount = Number(row.codAmount);
+      if (!Number.isFinite(amount) || amount < 0) {
+        errors.codAmount = 'COD must be zero or more.';
+      } else if (!Number.isInteger(amount)) {
+        errors.codAmount = 'COD must be a whole number.';
+      }
     }
   }
   return errors;
+}
+
+function rowIsComplete(row: DraftRow): boolean {
+  return Object.keys(validateRow(row)).length === 0;
 }
 
 export function AddParcelsForm({
@@ -87,6 +99,7 @@ export function AddParcelsForm({
   onRequestRefresh?: () => void;
 }) {
   const counter = useRef(1);
+  const formRef = useRef<HTMLFormElement>(null);
   const [rows, setRows] = useState<DraftRow[]>([blankDraft('row-0')]);
   const [errors, setErrors] = useState<Record<string, RowErrors>>({});
   const [formError, setFormError] = useState<string | null>(null);
@@ -104,6 +117,30 @@ export function AddParcelsForm({
       const next = { ...current };
       const rowErrors = { ...next[key] };
       delete rowErrors[field];
+      if (Object.keys(rowErrors).length === 0) delete next[key];
+      else next[key] = rowErrors;
+      return next;
+    });
+  }
+
+  function setPaymentType(key: string, paymentType: PaymentType) {
+    setRows((current) =>
+      current.map((row) =>
+        row.key === key
+          ? {
+              ...row,
+              paymentType,
+              // Prepaid rows carry a zero amount so the payload stays unambiguous.
+              codAmount: paymentType === 'PREPAID' ? '0' : '',
+            }
+          : row,
+      ),
+    );
+    setErrors((current) => {
+      if (!current[key]?.codAmount) return current;
+      const next = { ...current };
+      const rowErrors = { ...next[key] };
+      delete rowErrors.codAmount;
       if (Object.keys(rowErrors).length === 0) delete next[key];
       else next[key] = rowErrors;
       return next;
@@ -140,6 +177,7 @@ export function AddParcelsForm({
       setErrors(nextErrors);
       setFormError('Some consignments need attention. Check the highlighted fields.');
       setSuccess(null);
+      focusFirstInvalidField(nextErrors);
       return;
     }
 
@@ -154,18 +192,53 @@ export function AddParcelsForm({
         receiverName: row.receiverName.trim(),
         receiverPhone: row.receiverPhone.trim(),
         receiverAddress: row.receiverAddress.trim(),
-        codAmount: Number(row.codAmount),
+        codAmount: row.paymentType === 'PREPAID' ? 0 : Number(row.codAmount),
+        paymentType: row.paymentType,
       }));
       const result = await api.createBulkParcels(parcels);
       setSuccess(result);
       setRows([blankDraft(`row-${counter.current++}`)]);
+      toast.success('Batch accepted', {
+        description: `${result.queued} ${result.queued === 1 ? 'parcel' : 'parcels'} queued, live at ${formatClock(result.releaseAt)}.`,
+      });
       onQueued?.(result);
     } catch (cause) {
-      setFormError(errorMessage(cause));
+      const message = errorMessage(cause);
+      setFormError(message);
+      toast.error('Batch not queued', { description: message });
     } finally {
       setSubmitting(false);
     }
   }
+
+  function focusFirstInvalidField(nextErrors: Record<string, RowErrors>) {
+    const firstKey = Object.keys(nextErrors)[0];
+    if (!firstKey) return;
+    const rowErrors = nextErrors[firstKey];
+    const fieldIds: Array<[keyof Omit<DraftRow, 'key'>, string]> = [
+      ['zoneId', `zone-${firstKey}`],
+      ['receiverName', `name-${firstKey}`],
+      ['receiverPhone', `phone-${firstKey}`],
+      ['receiverAddress', `address-${firstKey}`],
+      ['codAmount', `cod-${firstKey}`],
+    ];
+    const match = fieldIds.find(([field]) => Boolean(rowErrors[field]));
+    if (!match) return;
+    formRef.current?.querySelector<HTMLElement>(`#${match[1]}`)?.focus();
+  }
+
+  const incompleteRows = rows.filter((row) => !rowIsComplete(row)).length;
+  const zonesReady = !zonesLoading && !zonesError;
+  const formReady = incompleteRows === 0 && zonesReady;
+  const disabledHint = zonesLoading
+    ? 'Loading zones\u2026'
+    : zonesError
+      ? 'Zones unavailable. Retry zones to queue this batch.'
+      : incompleteRows > 0
+        ? `${incompleteRows} of ${rows.length} ${
+            incompleteRows === 1 ? 'row is' : 'rows are'
+          } incomplete. Complete every row to queue this batch.`
+        : null;
 
   const totalRowsWithErrors = Object.keys(errors).length;
 
@@ -256,7 +329,7 @@ export function AddParcelsForm({
           </div>
         )}
 
-        <form onSubmit={submit}>
+        <form ref={formRef} onSubmit={submit}>
           <div className="divide-y divide-ink/10">
             {rows.map((row, index) => {
               const rowErrors = errors[row.key];
@@ -392,32 +465,54 @@ export function AddParcelsForm({
                     </div>
 
                     <div className="sm:col-span-4">
-                      <Label htmlFor={`cod-${row.key}`} className="field-label">
-                        COD amount (BDT)
+                      <Label htmlFor={`payment-${row.key}`} className="field-label">
+                        Payment
                       </Label>
-                      <div className="relative mt-1.5">
-                        <span
-                          aria-hidden="true"
-                          className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-[12px] text-ink-muted"
-                        >
-                          {'\u09f3'}
-                        </span>
-                        <Input
-                          id={`cod-${row.key}`}
-                          className="pl-7 font-mono tabular-nums"
-                          type="number"
-                          min="0"
-                          step="1"
-                          inputMode="numeric"
-                          value={row.codAmount}
-                          onChange={(event) => updateRow(row.key, 'codAmount', event.target.value)}
-                          placeholder="0"
-                          aria-invalid={Boolean(rowErrors?.codAmount) || undefined}
-                          aria-required="true"
-                          disabled={submitting}
-                        />
-                      </div>
+                      <Select
+                        value={row.paymentType}
+                        onValueChange={(value) => setPaymentType(row.key, value as PaymentType)}
+                        disabled={submitting}
+                      >
+                        <SelectTrigger id={`payment-${row.key}`} className="mt-1.5">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="COD">Cash on delivery</SelectItem>
+                          <SelectItem value="PREPAID">Already paid</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      {row.paymentType === 'PREPAID' && (
+                        <p className="mt-1.5 text-[11px] leading-relaxed text-ink-muted">
+                          Already paid. Rider collects nothing.
+                        </p>
+                      )}
                     </div>
+
+                    {row.paymentType === 'COD' && (
+                      <div className="sm:col-span-4">
+                        <Label htmlFor={`cod-${row.key}`} className="field-label">
+                          COD amount (BDT)
+                        </Label>
+                        <div className="relative mt-1.5">
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute left-3 top-1/2 z-10 -translate-y-1/2 font-mono text-[12px] text-ink-muted"
+                          >
+                            {'\u09f3'}
+                          </span>
+                          <MoneyInput
+                            id={`cod-${row.key}`}
+                            className="pl-7"
+                            value={row.codAmount}
+                            onValueChange={(value) => updateRow(row.key, 'codAmount', value)}
+                            placeholder="0"
+                            aria-invalid={Boolean(rowErrors?.codAmount) || undefined}
+                            aria-required="true"
+                            disabled={submitting}
+                          />
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {rowErrors && (
@@ -458,18 +553,25 @@ export function AddParcelsForm({
                 {MAX_ROWS - rows.length} slots left
               </span>
             </div>
-            <Button type="submit" disabled={submitting || Boolean(zonesError) || zonesLoading}>
-              {submitting ? (
-                <>
-                  <Loader2 className="animate-spin" />
-                  Queueing batch
-                </>
-              ) : (
-                <>
-                  Queue {rows.length} {rows.length === 1 ? 'parcel' : 'parcels'}
-                </>
+            <div className="flex flex-col items-start gap-2 sm:items-end">
+              <Button type="submit" disabled={submitting || !formReady}>
+                {submitting ? (
+                  <>
+                    <Loader2 className="animate-spin" />
+                    Queueing batch
+                  </>
+                ) : (
+                  <>
+                    Queue {rows.length} {rows.length === 1 ? 'parcel' : 'parcels'}
+                  </>
+                )}
+              </Button>
+              {!formReady && disabledHint && (
+                <p className="max-w-[22rem] text-[11px] leading-relaxed text-ink-muted sm:text-right">
+                  {disabledHint}
+                </p>
               )}
-            </Button>
+            </div>
           </div>
         </form>
       </div>

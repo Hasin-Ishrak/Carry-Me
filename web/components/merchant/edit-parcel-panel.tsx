@@ -10,7 +10,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { api, errorMessage } from '@/lib/api';
 import { formatMoney } from '@/lib/format';
-import { parcelTrackingNo } from '@/lib/status';
+import { parcelTrackingNo, paymentTypeOf } from '@/lib/status';
 import type { Parcel, UpdateParcelInput } from '@/lib/types';
 
 export function EditParcelPanel({
@@ -27,6 +27,33 @@ export function EditParcelPanel({
   const [receiverAddress, setReceiverAddress] = useState(parcel.receiverAddress ?? '');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  const paymentType = paymentTypeOf(parcel);
+  const original = {
+    receiverName: (parcel.receiverName ?? '').trim(),
+    receiverPhone: (parcel.receiverPhone ?? '').trim(),
+    receiverAddress: (parcel.receiverAddress ?? '').trim(),
+  };
+  const next = {
+    receiverName: receiverName.trim(),
+    receiverPhone: receiverPhone.trim(),
+    receiverAddress: receiverAddress.trim(),
+  };
+  const missing: string[] = [];
+  if (!next.receiverName) missing.push('receiver name');
+  if (!next.receiverPhone) missing.push('receiver phone');
+  if (!next.receiverAddress) missing.push('delivery address');
+  const changed =
+    next.receiverName !== original.receiverName ||
+    next.receiverPhone !== original.receiverPhone ||
+    next.receiverAddress !== original.receiverAddress;
+  const canSave = missing.length === 0 && changed;
+  const disabledHint =
+    missing.length > 0
+      ? `Add ${missing.join(', ')} to save.`
+      : !changed
+        ? 'Change a receiver detail to enable save.'
+        : null;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -72,8 +99,10 @@ export function EditParcelPanel({
               </span>
             </CardTitle>
             <CardDescription className="mt-1.5">
-              Only receiver details can change while this parcel is pending. COD is
-              locked at {formatMoney(parcel.codAmount)}.
+              Only receiver details can change while this parcel is pending.{' '}
+              {paymentType === 'PREPAID'
+                ? 'Prepaid \u2014 the rider collects nothing.'
+                : `Cash on delivery \u2014 rider collects ${formatMoney(parcel.codAmount)}.`}
             </CardDescription>
           </div>
           <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label="Close edit panel">
@@ -135,20 +164,29 @@ export function EditParcelPanel({
               />
             </div>
           </div>
-          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-dashed border-ink/15 pt-4">
-            <Button type="button" variant="ghost" size="sm" onClick={onClose} disabled={saving}>
-              Cancel
-            </Button>
-            <Button type="submit" size="sm" disabled={saving}>
-              {saving ? (
-                <>
-                  <Loader2 className="animate-spin" />
-                  Saving
-                </>
-              ) : (
-                'Save receiver details'
+          <div className="flex flex-wrap items-start justify-end gap-2 border-t border-dashed border-ink/15 pt-4">
+            <div className="mr-auto flex flex-col gap-1">
+              <Button type="button" variant="ghost" size="sm" onClick={onClose} disabled={saving}>
+                Cancel
+              </Button>
+            </div>
+            <div className="flex flex-col items-end gap-1.5">
+              <Button type="submit" size="sm" disabled={saving || !canSave}>
+                {saving ? (
+                  <>
+                    <Loader2 className="animate-spin" />
+                    Saving
+                  </>
+                ) : (
+                  'Save receiver details'
+                )}
+              </Button>
+              {!canSave && disabledHint && (
+                <p className="text-right text-[11px] leading-relaxed text-ink-muted">
+                  {disabledHint}
+                </p>
               )}
-            </Button>
+            </div>
           </div>
         </form>
       </CardContent>

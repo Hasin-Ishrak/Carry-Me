@@ -1,9 +1,10 @@
 'use client';
 
-import type { ReactNode } from 'react';
+import { useEffect, useRef } from 'react';
+import { gsap } from 'gsap';
 
-import { usePrefersReducedMotion } from '@/hooks/use-prefers-reduced-motion';
 import { StatusBadge } from '@/components/status-badge';
+import { usePrefersReducedMotion } from '@/hooks/use-prefers-reduced-motion';
 import { statusMeta } from '@/lib/status';
 import type { ParcelStatus } from '@/lib/types';
 
@@ -12,8 +13,25 @@ const INK = '#0C1B2A';
 const ROUTE = '#1457FF';
 const SIGNAL = '#F0642D';
 const DELIVERY = '#38C08B';
+const TAN = '#E8C89A';
+const TAN_DARK = '#D9B77F';
 
 const MONO = 'var(--font-plex-mono), monospace';
+
+/** Where the parcel sits in the shared scene, per lifecycle status. */
+const BOX_POSE: Record<
+  ParcelStatus,
+  { x: number; y: number; rotate: number; scale: number }
+> = {
+  PENDING: { x: 104, y: 132, rotate: 0, scale: 1 },
+  APPROVED: { x: 104, y: 130, rotate: 0, scale: 1.06 },
+  PICKED_UP: { x: 268, y: 148, rotate: 0, scale: 0.8 },
+  OUT_FOR_DELIVERY: { x: 347, y: 150, rotate: -3, scale: 0.8 },
+  DELIVERED: { x: 566, y: 178, rotate: -4, scale: 1 },
+  FAILED: { x: 566, y: 180, rotate: 7, scale: 0.96 },
+  RETURNED: { x: 300, y: 150, rotate: -6, scale: 0.9 },
+  CANCELLED: { x: 104, y: 132, rotate: 0, scale: 1 },
+};
 
 function SceneLabel({
   x,
@@ -21,7 +39,7 @@ function SceneLabel({
   children,
   anchor = 'start',
   color = FOG,
-  opacity = 0.34,
+  opacity = 0.32,
 }: {
   x: number | string;
   y: number | string;
@@ -46,224 +64,351 @@ function SceneLabel({
   );
 }
 
-function NodeDot({
-  x,
-  y,
-  color = ROUTE,
-  pulse = false,
-}: {
-  x: number;
-  y: number;
-  color?: string;
-  pulse?: boolean;
-}) {
+function Wheel({ r = 11 }: { r?: number }) {
+  const spoke = r * 0.55;
   return (
     <g>
-      <circle cx={x} cy={y} r="4" fill={color} />
-      <circle
-        cx={x}
-        cy={y}
-        r="10"
-        stroke={color}
-        strokeOpacity="0.28"
-        className={pulse ? 'animate-signal-pulse' : undefined}
-        style={pulse ? { transformBox: 'fill-box', transformOrigin: 'center' } : undefined}
-      />
+      <circle r={r} fill="#0A131D" stroke={FOG} strokeOpacity="0.3" strokeWidth="1.4" />
+      <g data-wheel>
+        <path
+          d={`M${-spoke} 0 H${spoke} M0 ${-spoke} V${spoke}`}
+          stroke={FOG}
+          strokeOpacity="0.45"
+          strokeWidth="1.2"
+        />
+        <circle r={r * 0.26} fill={FOG} fillOpacity="0.35" />
+      </g>
     </g>
   );
 }
 
-function Depot() {
+/** Merchant shelf: the parcel is stored and released here. */
+function MerchantShelf() {
   return (
     <g>
-      <path
-        d="M 36 158 V 108 L 78 74 L 120 108 V 158"
-        fill="rgba(244,247,245,0.035)"
+      <rect
+        x="46"
+        y="92"
+        width="106"
+        height="58"
+        rx="3"
+        fill="rgba(244,247,245,0.028)"
         stroke={FOG}
-        strokeOpacity="0.42"
-        strokeWidth="1.4"
+        strokeOpacity="0.14"
       />
-      <path d="M 29 111 H 127" stroke={FOG} strokeOpacity="0.32" strokeWidth="1" />
-      <path d="M 46 116 H 67 V 158 H 46 Z" fill="rgba(244,247,245,0.05)" stroke={FOG} strokeOpacity="0.24" />
-      <path d="M 89 116 H 110 V 158 H 89 Z" fill="rgba(244,247,245,0.05)" stroke={FOG} strokeOpacity="0.24" />
-      <path d="M 78 90 V 158" stroke={FOG} strokeOpacity="0.16" />
-      <path d="M 54 126 H 59 M 97 126 H 102" stroke={SIGNAL} strokeWidth="1.6" />
-      <SceneLabel x="78" y="174" anchor="middle">
-        DISPATCH DEPOT
+      <path d="M46 118H152" stroke={FOG} strokeOpacity="0.12" />
+      {/* back-shelf stock */}
+      <rect x="56" y="104" width="20" height="14" rx="1.5" fill={FOG} fillOpacity="0.06" stroke={FOG} strokeOpacity="0.14" />
+      <rect x="84" y="100" width="16" height="18" rx="1.5" fill={FOG} fillOpacity="0.05" stroke={FOG} strokeOpacity="0.12" />
+      <rect x="112" y="106" width="26" height="12" rx="1.5" fill={FOG} fillOpacity="0.04" stroke={FOG} strokeOpacity="0.1" />
+      {/* counter */}
+      <path d="M40 150H158" stroke={FOG} strokeOpacity="0.34" strokeWidth="2" strokeLinecap="round" />
+      <rect x="46" y="150" width="106" height="42" fill="rgba(244,247,245,0.035)" stroke={FOG} strokeOpacity="0.12" />
+      <path d="M46 168H152" stroke={FOG} strokeOpacity="0.1" />
+      <path d="M60 160H82M60 176H74" stroke={FOG} strokeOpacity="0.14" strokeWidth="2" strokeLinecap="round" />
+      <circle cx="132" cy="176" r="2.4" fill={SIGNAL} fillOpacity="0.7" />
+      <SceneLabel x="99" y="222" anchor="middle">
+        MERCHANT
       </SceneLabel>
     </g>
   );
 }
 
+/** Neutral last-mile road: the same band for every status. */
+function RouteTrack() {
+  return (
+    <g>
+      <path
+        d="M158 178C240 158 320 194 420 176S506 172 528 178"
+        fill="none"
+        stroke={FOG}
+        strokeOpacity="0.13"
+        strokeWidth="1.6"
+      />
+      <path
+        data-route-dash
+        d="M158 178C240 158 320 194 420 176S506 172 528 178"
+        fill="none"
+        stroke={ROUTE}
+        strokeOpacity="0.55"
+        strokeWidth="2.2"
+        strokeDasharray="3 11"
+      />
+      <circle cx="158" cy="178" r="4" fill={ROUTE} />
+      <circle cx="158" cy="178" r="9" fill="none" stroke={ROUTE} strokeOpacity="0.22" />
+      <circle cx="528" cy="178" r="4" fill={SIGNAL} />
+      <circle cx="528" cy="178" r="9" fill="none" stroke={SIGNAL} strokeOpacity="0.22" />
+      <SceneLabel x="342" y="212" anchor="middle">
+        LAST MILE
+      </SceneLabel>
+    </g>
+  );
+}
+
+/** Delivery address: the fixed destination for every status. */
 function Doorstep() {
   return (
     <g>
       <rect
-        x="522"
-        y="62"
-        width="112"
-        height="126"
-        fill="rgba(244,247,245,0.025)"
+        x="556"
+        y="86"
+        width="76"
+        height="106"
+        rx="2.5"
+        fill="rgba(244,247,245,0.03)"
         stroke={FOG}
-        strokeOpacity="0.4"
-        strokeWidth="1.3"
+        strokeOpacity="0.3"
+        strokeWidth="1.4"
       />
       <rect
-        x="536"
-        y="76"
-        width="84"
-        height="112"
-        fill="rgba(244,247,245,0.035)"
+        x="565"
+        y="95"
+        width="58"
+        height="97"
+        fill="rgba(244,247,245,0.045)"
+        stroke={FOG}
+        strokeOpacity="0.16"
+      />
+      <path d="M594 95V192" stroke={FOG} strokeOpacity="0.12" />
+      <path d="M572 108H586M602 108H616" stroke={FOG} strokeOpacity="0.2" strokeWidth="1.6" />
+      <circle cx="612" cy="146" r="2.6" fill={SIGNAL} />
+      <path d="M540 196H648" stroke={FOG} strokeOpacity="0.3" strokeWidth="1.4" />
+      <path d="M530 206H658" stroke={FOG} strokeOpacity="0.16" strokeWidth="1.4" />
+      <SceneLabel x="594" y="226" anchor="middle">
+        DOORSTEP
+      </SceneLabel>
+    </g>
+  );
+}
+
+/** Cargo truck used for the pickup leg. */
+function CargoTruck() {
+  return (
+    <g transform="translate(300 150)">
+      <ellipse cx="-16" cy="40" rx="72" ry="5" fill="#000000" opacity="0.22" />
+      <rect
+        x="-72"
+        y="-26"
+        width="80"
+        height="48"
+        rx="3"
+        fill="#16293C"
         stroke={FOG}
         strokeOpacity="0.26"
+        strokeWidth="1.6"
       />
-      <path d="M 578 76 V 188" stroke={FOG} strokeOpacity="0.18" />
-      <path d="M 545 86 H 569 M 587 86 H 611" stroke={FOG} strokeOpacity="0.22" />
-      <circle cx="608" cy="136" r="2.6" fill={SIGNAL} />
+      <rect x="-66" y="-20" width="68" height="36" rx="2" fill="rgba(244,247,245,0.05)" />
       <path
-        d="M 506 188 H 648 M 496 198 H 658 M 486 208 H 668"
+        d="M8 -26H30L46 -8V22H8Z"
+        fill="#1B3550"
         stroke={FOG}
-        strokeOpacity="0.2"
-        strokeWidth="1.2"
+        strokeOpacity="0.3"
+        strokeWidth="1.6"
+        strokeLinejoin="round"
       />
-      <SceneLabel x="578" y="226" anchor="middle">
-        DELIVERY DOORSTEP
-      </SceneLabel>
-    </g>
-  );
-}
-
-function ParcelBox({ tint = ROUTE }: { tint?: string }) {
-  return (
-    <g>
-      <rect x="-24" y="-20" width="48" height="40" fill={FOG} />
-      <path d="M -24 -20 L 0 -7 L 24 -20" fill="none" stroke={INK} strokeOpacity="0.28" />
-      <path d="M 0 -7 V 20" stroke={INK} strokeOpacity="0.24" />
-      <rect x="-21" y="-2" width="17" height="5" fill={tint} />
-      <path
-        d="M -19 4 V 15 M -16 4 V 15 M -13 4 V 15 M -10 4 V 15 M -7 4 V 12"
-        stroke={INK}
-        strokeOpacity="0.35"
-        strokeWidth="1.2"
-      />
-      <path d="M 8 3 H 19 M 8 7 H 16" stroke={INK} strokeOpacity="0.22" />
-    </g>
-  );
-}
-
-function Van({ reduced, spin = false }: { reduced: boolean; spin?: boolean }) {
-  return (
-    <g>
-      <ellipse cx="0" cy="17" rx="66" ry="5" fill="#000000" opacity="0.22" />
-      <rect x="-60" y="-38" width="76" height="42" rx="3" fill={FOG} />
-      <path d="M 16 -24 H 35 L 48 -11 V 4 H 16 Z" fill="#DDE5E1" stroke={FOG} strokeWidth="2" />
-      <rect x="32" y="-19" width="11" height="9" rx="1" fill={INK} opacity="0.8" />
-      <rect x="-60" y="-18" width="76" height="5" fill={ROUTE} />
-      <rect x="-50" y="-32" width="21" height="9" rx="1" fill={INK} opacity="0.1" />
-      <path d="M -47 -27 H -34 M -47 -23 H -40" stroke={INK} strokeOpacity="0.35" />
-      <path d="M 37 -9 H 46" stroke={SIGNAL} strokeWidth="2.4" />
-      <path
-        d="M 30 -37 H 38"
-        stroke={SIGNAL}
-        strokeWidth="1.4"
-        className={reduced ? undefined : 'animate-pulse'}
-      />
-      <g transform="translate(-34 7)">
-        <circle r="10" fill={INK} stroke={FOG} strokeOpacity="0.35" />
-        <g className={spin ? 'journey-wheel' : undefined}>
-          <path d="M -5 0 H 5 M 0 -5 V 5 M -3.5 -3.5 L 3.5 3.5 M 3.5 -3.5 L -3.5 3.5" stroke={FOG} strokeWidth="1" />
-        </g>
+      <path d="M13 -18H29L38 -6H13Z" fill="#0B1826" stroke={FOG} strokeOpacity="0.2" />
+      <path d="M-72 22H48" stroke="#0B1826" strokeWidth="4" />
+      <g transform="translate(-50 28)">
+        <Wheel />
       </g>
-      <g transform="translate(28 7)">
-        <circle r="10" fill={INK} stroke={FOG} strokeOpacity="0.35" />
-        <g className={spin ? 'journey-wheel' : undefined}>
-          <path d="M -5 0 H 5 M 0 -5 V 5 M -3.5 -3.5 L 3.5 3.5 M 3.5 -3.5 L -3.5 3.5" stroke={FOG} strokeWidth="1" />
-        </g>
+      <g transform="translate(34 28)">
+        <Wheel />
       </g>
+      <circle cx="44" cy="10" r="2.6" fill={SIGNAL} />
+      <path d="M-72 6H-66" stroke={FOG} strokeOpacity="0.2" strokeWidth="2" strokeLinecap="round" />
     </g>
   );
 }
 
-function RoadBase({ animated = false }: { animated?: boolean }) {
+/** Last-mile scooter used once the parcel leaves the truck. */
+function DeliveryScooter() {
   return (
-    <g>
-      <path d="M 44 188 H 636" stroke={FOG} strokeOpacity="0.2" strokeWidth="1" />
+    <g transform="translate(392 152)">
+      <ellipse cx="0" cy="42" rx="62" ry="4.5" fill="#000000" opacity="0.2" />
+      <path d="M-62 12H-28" stroke={FOG} strokeOpacity="0.35" strokeWidth="2.5" strokeLinecap="round" />
+      <path d="M-30 12V20" stroke={FOG} strokeOpacity="0.28" strokeWidth="1.8" strokeLinecap="round" />
+      <g transform="translate(-40 26)">
+        <Wheel r={12} />
+      </g>
+      <g transform="translate(38 26)">
+        <Wheel r={12} />
+      </g>
       <path
-        d="M 44 188 H 636"
+        d="M-40 26L-16 8H6"
         stroke={FOG}
-        strokeOpacity="0.28"
-        strokeWidth="2"
-        strokeDasharray="2 14"
-        className={animated ? 'journey-road-dash' : undefined}
+        strokeOpacity="0.55"
+        strokeWidth="3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
       />
-    </g>
-  );
-}
-
-function OutForDeliveryScene({ reduced }: { reduced: boolean }) {
-  const route = 'M 84 168 C 200 168 250 158 350 158 C 456 158 520 166 600 166';
-  return (
-    <svg viewBox="0 0 680 240" className="h-full w-full" aria-hidden="true">
-      <RoadBase animated />
-      <Depot />
+      <path d="M38 26L26 2" stroke={FOG} strokeOpacity="0.45" strokeWidth="3" strokeLinecap="round" />
+      <path d="M-16 8H12" stroke={ROUTE} strokeWidth="4" strokeLinecap="round" />
+      <path d="M14 -12H36" stroke={FOG} strokeOpacity="0.8" strokeWidth="2.4" strokeLinecap="round" />
+      <path d="M14 -12L20 -20" stroke={FOG} strokeOpacity="0.5" strokeWidth="2" strokeLinecap="round" />
+      <circle cx="33" cy="-4" r="3.2" fill={SIGNAL} />
       <path
-        d={route}
-        fill="none"
+        d="M-84 4H-70M-80 -8H-66"
         stroke={ROUTE}
-        strokeOpacity="0.65"
-        strokeWidth="2.2"
-        strokeDasharray="3 10"
-        className="journey-road-dash"
+        strokeOpacity="0.5"
+        strokeWidth="2"
+        strokeDasharray="6 6"
+        strokeLinecap="round"
       />
-      <NodeDot x={84} y={168} color={ROUTE} />
-      <NodeDot x={600} y={166} color={SIGNAL} pulse />
-      <SceneLabel x="600" y="146" anchor="end">
-        LAST MILE
-      </SceneLabel>
-
-      <g>
-        {reduced ? (
-          <g transform="translate(84 168)">
-            <Van reduced spin={false} />
-          </g>
-        ) : (
-          <>
-            <animateMotion dur="6.5s" repeatCount="indefinite" path={route} rotate="0" />
-            <g transform="translate(0 0)">
-              <Van reduced={false} spin />
-            </g>
-          </>
-        )}
-      </g>
-    </svg>
+    </g>
   );
 }
 
-function DeliveredScene() {
+/** Receiving hands for the handover. */
+function ReceivingHands() {
   return (
-    <svg viewBox="0 0 680 240" className="h-full w-full" aria-hidden="true">
-      <RoadBase />
+    <g data-hands transform="translate(566 176)">
       <path
-        d="M 78 156 C 220 156 300 136 506 170"
-        fill="none"
-        stroke={DELIVERY}
-        strokeOpacity="0.35"
-        strokeWidth="2"
-        strokeDasharray="2 10"
+        d="M-46 26C-46 12 -37 4 -25 4H-4V26Z"
+        fill={FOG}
+        fillOpacity="0.2"
+        stroke={FOG}
+        strokeOpacity="0.4"
+        strokeWidth="1.4"
+        strokeLinejoin="round"
       />
-      <Depot />
-      <Doorstep />
-      <g transform="translate(556 158)">
-        <g className="journey-parcel-settle">
-          <ParcelBox tint={DELIVERY} />
-        </g>
-      </g>
-      <g transform="translate(604 94)">
-        <g className="journey-stamp">
-          <circle r="31" fill="rgba(56,192,139,0.1)" stroke={DELIVERY} strokeWidth="2" />
-          <circle r="25" fill="none" stroke={DELIVERY} strokeOpacity="0.35" />
+      <path
+        d="M4 26V4H25C37 4 46 12 46 26Z"
+        fill={FOG}
+        fillOpacity="0.2"
+        stroke={FOG}
+        strokeOpacity="0.4"
+        strokeWidth="1.4"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M-16 4V-2M-8 4V-3M8 4V-3M16 4V-2"
+        stroke={FOG}
+        strokeOpacity="0.45"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+      />
+      <path d="M-46 26H-28M28 26H46" stroke={SIGNAL} strokeWidth="3" strokeLinecap="round" strokeOpacity="0.7" />
+    </g>
+  );
+}
+
+/** The single protagonist: a tan parcel with tape, label and barcode. */
+function ParcelBox() {
+  return (
+    <g>
+      <ellipse cx="0" cy="20" rx="27" ry="4.5" fill="#000000" opacity="0.3" />
+      <rect
+        x="-23"
+        y="-18"
+        width="46"
+        height="36"
+        rx="2.5"
+        fill={TAN}
+        stroke={INK}
+        strokeWidth="1.8"
+      />
+      <path d="M-23 -11H23" stroke={INK} strokeWidth="1" opacity="0.2" />
+      <rect x="-4.5" y="-18" width="9" height="36" fill={TAN_DARK} opacity="0.9" />
+      <path d="M-4.5 -18V18M4.5 -18V18" stroke={INK} strokeWidth="0.8" opacity="0.22" />
+      <rect x="-20" y="1" width="13" height="10" rx="1.2" fill={FOG} opacity="0.92" />
+      <path d="M-18 4.5H-10M-18 7.5H-13.5" stroke={INK} strokeWidth="0.9" opacity="0.45" />
+      <path
+        d="M7 -12V-5M9.6 -12V-7M12.2 -12V-5M14.8 -12V-8"
+        stroke={INK}
+        strokeWidth="1.2"
+        opacity="0.55"
+      />
+      <path d="M-23 -18V18" stroke="#FFFFFF" strokeOpacity="0.22" strokeWidth="1.4" />
+    </g>
+  );
+}
+
+function ReadyTag() {
+  return (
+    <g transform="translate(132 97)">
+      <rect x="-27" y="-10" width="54" height="20" rx="3" fill={ROUTE} />
+      <path d="M-27 10L-21 18L-15 10Z" fill={ROUTE} />
+      <text
+        x="0"
+        y="3.5"
+        textAnchor="middle"
+        fill={FOG}
+        fontFamily={MONO}
+        fontSize="7.5"
+        letterSpacing="1.6"
+      >
+        READY
+      </text>
+    </g>
+  );
+}
+
+function WarningMarker() {
+  return (
+    <g data-marker transform="translate(614 120)">
+      <circle r="21" fill="none" stroke={SIGNAL} strokeOpacity="0.3" strokeDasharray="3 5" />
+      <circle r="13" fill={INK} stroke={SIGNAL} strokeWidth="1.6" />
+      <path d="M0 -6V2" stroke={SIGNAL} strokeWidth="2.2" strokeLinecap="round" />
+      <circle cy="5.6" r="1.6" fill={SIGNAL} />
+    </g>
+  );
+}
+
+function ReturnArrow() {
+  return (
+    <g>
+      <path
+        d="M462 142C392 112 300 108 214 132"
+        fill="none"
+        stroke={FOG}
+        strokeOpacity="0.4"
+        strokeWidth="2"
+        strokeDasharray="4 9"
+      />
+      <path
+        d="M214 132L228 124M214 132L228 140"
+        fill="none"
+        stroke={FOG}
+        strokeOpacity="0.6"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+      <SceneLabel x="330" y="104" anchor="middle" opacity={0.45}>
+        BACK TO MERCHANT
+      </SceneLabel>
+    </g>
+  );
+}
+
+function CancelledCross() {
+  return (
+    <g transform="translate(104 132)" stroke={SIGNAL} strokeLinecap="round">
+      <path d="M-30 -24L30 24M30 -24L-30 24" strokeWidth="2.4" strokeOpacity="0.85" />
+      <rect
+        x="-38"
+        y="-32"
+        width="76"
+        height="64"
+        rx="4"
+        fill="none"
+        stroke={FOG}
+        strokeOpacity="0.18"
+        strokeDasharray="4 6"
+        strokeWidth="1.2"
+      />
+    </g>
+  );
+}
+
+function DeliveredStamp() {
+  return (
+    <g transform="translate(462 86)">
+      <g data-stamp>
+        <g transform="rotate(-8)">
+          <circle r="30" fill="rgba(56,192,139,0.12)" stroke={DELIVERY} strokeWidth="2" />
+          <circle r="24" fill="none" stroke={DELIVERY} strokeOpacity="0.35" />
           <path
-            d="M -10 1 L -2 10 L 12 -7"
+            d="M-9 1L-2 9L11 -8"
             fill="none"
             stroke={DELIVERY}
             strokeWidth="3"
@@ -272,7 +417,7 @@ function DeliveredScene() {
           />
           <text
             x="0"
-            y="21"
+            y="19"
             textAnchor="middle"
             fill={DELIVERY}
             fontFamily={MONO}
@@ -283,168 +428,66 @@ function DeliveredScene() {
           </text>
         </g>
       </g>
-
-    </svg>
+    </g>
   );
 }
 
-function PendingScene() {
+function JourneyScene({ status }: { status: ParcelStatus }) {
+  const pose = BOX_POSE[status] ?? BOX_POSE.PENDING;
+
   return (
-    <svg viewBox="0 0 680 240" className="h-full w-full" aria-hidden="true">
-      <RoadBase />
-      <Depot />
+    <svg
+      viewBox="0 0 680 260"
+      className="h-full w-full"
+      aria-hidden="true"
+      focusable="false"
+      preserveAspectRatio="xMidYMid meet"
+    >
+      {/* atmosphere */}
+      <ellipse cx="486" cy="70" rx="190" ry="86" fill={ROUTE} opacity="0.07" />
+      <ellipse cx="120" cy="60" rx="120" ry="70" fill={FOG} opacity="0.035" />
+      <path d="M32 196H648" stroke={FOG} strokeOpacity="0.16" strokeWidth="1" />
       <path
-        d="M 128 156 C 230 156 290 140 360 140"
-        fill="none"
+        d="M20 208H660"
         stroke={FOG}
-        strokeOpacity="0.28"
-        strokeWidth="1.8"
-        strokeDasharray="2 8"
+        strokeOpacity="0.08"
+        strokeWidth="1"
+        strokeDasharray="2 16"
       />
-      <g transform="translate(150 124)">
-        <ParcelBox tint={ROUTE} />
-      </g>
-      <g transform="translate(150 146)">
-        <rect x="-28" y="16" width="56" height="12" fill={FOG} opacity="0.06" />
-      </g>
-      <g transform="translate(418 126)">
-        <circle r="27" fill="rgba(244,247,245,0.03)" stroke={FOG} strokeOpacity="0.3" />
-        <path d="M 0 -13 V 2 L 10 8" fill="none" stroke={FOG} strokeOpacity="0.7" strokeWidth="1.8" strokeLinecap="round" />
-        <circle r="2.2" fill={SIGNAL} />
-      </g>
-      <SceneLabel x="418" y="172" anchor="middle">
-        AWAITING RELEASE
-      </SceneLabel>
-      <NodeDot x={78} y={156} color={ROUTE} />
-      <SceneLabel x="78" y="232" anchor="middle">
-        BATCH QUEUED
-      </SceneLabel>
-    </svg>
-  );
-}
 
-function PickedUpScene() {
-  return (
-    <svg viewBox="0 0 680 240" className="h-full w-full" aria-hidden="true">
-      <RoadBase />
-      <Depot />
-      <path
-        d="M 74 156 C 170 156 180 120 300 120 C 430 120 500 150 612 150"
-        fill="none"
-        stroke={ROUTE}
-        strokeOpacity="0.4"
-        strokeWidth="2"
-        strokeDasharray="3 8"
-      />
-      <g transform="translate(356 148)">
-        <Van reduced spin={false} />
-      </g>
-      <g transform="translate(300 90)">
-        <circle r="14" fill="rgba(20,87,255,0.14)" stroke={ROUTE} strokeOpacity="0.5" />
-        <path d="M -5 0 L -1 5 L 6 -4" fill="none" stroke={FOG} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-      </g>
-      <NodeDot x={78} y={156} color={ROUTE} />
-      <SceneLabel x="356" y="216" anchor="middle" color={ROUTE} opacity={0.7}>
-        MERCHANT COLLECTION
-      </SceneLabel>
-    </svg>
-  );
-}
-
-function FailedScene() {
-  return (
-    <svg viewBox="0 0 680 240" className="h-full w-full" aria-hidden="true">
-      <RoadBase />
-      <Depot />
+      <MerchantShelf />
+      <RouteTrack />
       <Doorstep />
-      <path
-        d="M 120 156 C 250 156 320 128 410 142"
-        fill="none"
-        stroke={SIGNAL}
-        strokeOpacity="0.5"
-        strokeWidth="2"
-        strokeDasharray="2 8"
-      />
-      <g transform="translate(432 128)">
-        <path d="M -14 -14 L 14 14 M 14 -14 L -14 14" stroke={SIGNAL} strokeWidth="2.4" strokeLinecap="round" />
-        <circle r="27" fill="none" stroke={SIGNAL} strokeOpacity="0.35" />
-      </g>
-      <g transform="translate(556 158) rotate(-5)">
-        <ParcelBox tint={SIGNAL} />
-      </g>
-      <g transform="translate(592 112)">
-        <circle r="18" fill={INK} stroke={SIGNAL} strokeWidth="1.5" />
-        <path d="M 0 -8 V 3" stroke={SIGNAL} strokeWidth="2.2" strokeLinecap="round" />
-        <circle cy="8" r="1.8" fill={SIGNAL} />
-      </g>
-      <SceneLabel x="432" y="180" anchor="middle" color={SIGNAL} opacity={0.72}>
-        ATTEMPT STOPPED
-      </SceneLabel>
-    </svg>
-  );
-}
 
-function ReturnedScene() {
-  return (
-    <svg viewBox="0 0 680 240" className="h-full w-full" aria-hidden="true">
-      <RoadBase />
-      <Depot />
-      <path
-        d="M 556 156 C 470 110 280 92 150 128 C 110 139 96 146 88 154"
-        fill="none"
-        stroke={FOG}
-        strokeOpacity="0.35"
-        strokeWidth="2"
-        strokeDasharray="3 9"
-      />
-      <path d="M 88 154 L 102 146 M 88 154 L 103 161" stroke={FOG} strokeOpacity="0.55" strokeWidth="1.8" strokeLinecap="round" />
-      <g transform="translate(322 106) rotate(-8)">
-        <ParcelBox tint={SIGNAL} />
-      </g>
-      <g transform="translate(418 216)">
-        <rect x="-44" y="-13" width="88" height="26" fill="rgba(244,247,245,0.04)" stroke={FOG} strokeOpacity="0.16" />
-        <text x="0" y="3" textAnchor="middle" fill={FOG} fillOpacity="0.5" fontFamily={MONO} fontSize="7" letterSpacing="1.5">
-          BACK TO MERCHANT
-        </text>
-      </g>
-      <NodeDot x={78} y={156} color={SIGNAL} pulse />
-    </svg>
-  );
-}
+      {status === 'APPROVED' && (
+        <>
+          <circle cx="104" cy="130" r="42" fill={ROUTE} opacity="0.14" />
+          <circle cx="104" cy="130" r="30" fill={ROUTE} opacity="0.1" />
+        </>
+      )}
 
-function CancelledScene() {
-  return (
-    <svg viewBox="0 0 680 240" className="h-full w-full" aria-hidden="true">
-      <path d="M 44 188 H 636" stroke={FOG} strokeOpacity="0.14" strokeWidth="1.4" strokeDasharray="2 12" />
-      <Depot />
-      <g opacity="0.55">
-        <path
-          d="M 132 156 C 250 156 350 132 436 132"
-          fill="none"
-          stroke={FOG}
-          strokeOpacity="0.24"
-          strokeWidth="1.8"
-          strokeDasharray="2 9"
-        />
-        <g transform="translate(470 132) rotate(-4)">
-          <ParcelBox tint={INK} />
+      {status === 'PICKED_UP' && <CargoTruck />}
+      {status === 'OUT_FOR_DELIVERY' && <DeliveryScooter />}
+      {status === 'DELIVERED' && <ReceivingHands />}
+      {status === 'RETURNED' && <ReturnArrow />}
+
+      {/* protagonist */}
+      <g data-box transform={`translate(${pose.x} ${pose.y})`}>
+        <g transform={`rotate(${pose.rotate}) scale(${pose.scale})`}>
+          <ParcelBox />
         </g>
-        <path d="M 438 100 L 502 164" stroke={SIGNAL} strokeOpacity="0.7" strokeWidth="1.8" />
       </g>
-      <SceneLabel x="470" y="176" anchor="middle" color={SIGNAL} opacity={0.6}>
-        WAYBILL VOID
-      </SceneLabel>
-      <g transform="translate(580 104)">
-        <rect x="-58" y="-26" width="116" height="52" fill="none" stroke={FOG} strokeOpacity="0.18" strokeDasharray="3 5" />
-        <text x="0" y="3" textAnchor="middle" fill={FOG} fillOpacity="0.4" fontFamily={MONO} fontSize="7" letterSpacing="1.6">
-          NOT DISPATCHED
-        </text>
-      </g>
+
+      {status === 'APPROVED' && <ReadyTag />}
+      {status === 'FAILED' && <WarningMarker />}
+      {status === 'CANCELLED' && <CancelledCross />}
+      {status === 'DELIVERED' && <DeliveredStamp />}
     </svg>
   );
 }
 
-// CONCEPT: Journey scenes are hand-built SVG line art; SMIL and CSS motion stop for reduced-motion users.
+// CONCEPT: one atmospheric depot-to-door scene; only the parcel moves, so every status
+// reads as the same journey at a different point on the route.
 export function ParcelJourney({
   status,
   trackingNo,
@@ -453,33 +496,92 @@ export function ParcelJourney({
   trackingNo?: string;
 }) {
   const reduced = usePrefersReducedMotion();
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const meta = statusMeta(status);
 
-  let scene: ReactNode;
-  switch (status) {
-    case 'OUT_FOR_DELIVERY':
-      scene = <OutForDeliveryScene reduced={reduced} />;
-      break;
-    case 'DELIVERED':
-      scene = <DeliveredScene />;
-      break;
-    case 'PICKED_UP':
-      scene = <PickedUpScene />;
-      break;
-    case 'FAILED':
-      scene = <FailedScene />;
-      break;
-    case 'RETURNED':
-      scene = <ReturnedScene />;
-      break;
-    case 'CANCELLED':
-      scene = <CancelledScene />;
-      break;
-    case 'PENDING':
-    default:
-      scene = <PendingScene />;
-      break;
-  }
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+
+    const box = root.querySelector<SVGGElement>('[data-box]');
+    const pose = BOX_POSE[status] ?? BOX_POSE.PENDING;
+
+    if (reduced) {
+      return;
+    }
+
+    const ctx = gsap.context(() => {
+      if (box) {
+        gsap.set(box, { x: pose.x, y: pose.y });
+        gsap.fromTo(
+          box,
+          { y: pose.y - 30, opacity: 0 },
+          { y: pose.y, opacity: 1, duration: 0.9, ease: 'power3.out' },
+        );
+        gsap.to(box, {
+          y: pose.y - 4,
+          duration: 2.2,
+          repeat: -1,
+          yoyo: true,
+          ease: 'sine.inOut',
+          delay: 1,
+        });
+      }
+
+      const wheels = root.querySelectorAll<SVGGElement>('[data-wheel]');
+      if (wheels.length) {
+        gsap.to(wheels, {
+          rotate: 360,
+          duration: 1.15,
+          repeat: -1,
+          ease: 'none',
+          transformOrigin: '50% 50%',
+        });
+      }
+
+      const route = root.querySelector<SVGPathElement>('[data-route-dash]');
+      if (route) {
+        gsap.to(route, { strokeDashoffset: -28, duration: 1.2, repeat: -1, ease: 'none' });
+      }
+
+      const hands = root.querySelector<SVGGElement>('[data-hands]');
+      if (hands) {
+        gsap.fromTo(
+          hands,
+          { y: 18, opacity: 0 },
+          { y: 0, opacity: 1, duration: 0.7, ease: 'power2.out', delay: 0.15 },
+        );
+      }
+
+      const stamp = root.querySelector<SVGGElement>('[data-stamp]');
+      if (stamp) {
+        gsap.fromTo(
+          stamp,
+          { scale: 1.9, rotate: -22, opacity: 0 },
+          {
+            scale: 1,
+            rotate: 0,
+            opacity: 1,
+            duration: 0.7,
+            ease: 'back.out(2.2)',
+            delay: 0.5,
+            transformOrigin: '50% 50%',
+          },
+        );
+      }
+
+      const marker = root.querySelector<SVGGElement>('[data-marker]');
+      if (marker) {
+        gsap.fromTo(
+          marker,
+          { scale: 0.5, opacity: 0 },
+          { scale: 1, opacity: 1, duration: 0.55, ease: 'back.out(2.6)', delay: 0.45 },
+        );
+      }
+    }, root);
+
+    return () => ctx.revert();
+  }, [status, reduced]);
 
   return (
     <article
@@ -505,7 +607,9 @@ export function ParcelJourney({
 
       <div className="relative">
         <div aria-hidden="true" className="scene-grid absolute inset-0 opacity-80" />
-        <div className="relative h-[218px] sm:h-[258px]">{scene}</div>
+        <div ref={rootRef} className="relative h-[236px] sm:h-[264px]">
+          <JourneyScene status={status} />
+        </div>
 
         <div className="relative flex flex-wrap items-end justify-between gap-4 border-t border-fog/10 px-4 py-4 sm:px-5 sm:py-5">
           <div className="min-w-0">
@@ -517,10 +621,7 @@ export function ParcelJourney({
               {meta.description}
             </p>
           </div>
-          <StatusBadge
-            status={status}
-            className="border-fog/20 bg-fog/[0.08] text-fog"
-          />
+          <StatusBadge status={status} className="border-fog/20 bg-fog/[0.08] text-fog" />
         </div>
       </div>
     </article>

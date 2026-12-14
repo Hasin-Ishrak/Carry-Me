@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import {
   CircleAlert,
   ClipboardList,
+  Eye,
   Loader2,
   Pencil,
   RefreshCw,
@@ -19,7 +20,9 @@ import { EmptyState } from '@/components/empty-state';
 import { ErrorState } from '@/components/error-state';
 import { ManifestSkeleton } from '@/components/manifest-skeleton';
 import { ManifestTable, type ManifestColumn } from '@/components/manifest-table';
+import { OrderTimeline } from '@/components/order-timeline';
 import { PageHeader } from '@/components/page-header';
+import { ParcelDetailSheet } from '@/components/parcel-detail-sheet';
 import { SectionHeading } from '@/components/section-heading';
 import { StatStrip } from '@/components/stat-strip';
 import { StatusBadge } from '@/components/status-badge';
@@ -30,7 +33,13 @@ import { useApiResource } from '@/hooks/use-api-resource';
 import { useAuthGuard } from '@/hooks/use-auth-guard';
 import { api, errorMessage } from '@/lib/api';
 import { formatDateTime, formatMoney } from '@/lib/format';
-import { parcelTrackingNo, parcelZoneName } from '@/lib/status';
+import {
+  collectibleAmount,
+  parcelTrackingNo,
+  parcelZoneName,
+  paymentLabel,
+  paymentTypeOf,
+} from '@/lib/status';
 import type { DailyReport, Parcel, Zone } from '@/lib/types';
 
 function MerchantWorkspace() {
@@ -39,6 +48,7 @@ function MerchantWorkspace() {
   const reports = useApiResource<DailyReport[]>(api.listDailyReports, []);
 
   const [editing, setEditing] = useState<Parcel | null>(null);
+  const [viewing, setViewing] = useState<Parcel | null>(null);
   const [confirmCancel, setConfirmCancel] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -55,14 +65,16 @@ function MerchantWorkspace() {
   );
 
   const stats = useMemo(() => {
-    const pending = parcels.data.filter((parcel) => parcel.status === 'PENDING').length;
+    const awaiting = parcels.data.filter((parcel) => parcel.status === 'PENDING').length;
+    const ready = parcels.data.filter((parcel) => parcel.status === 'APPROVED').length;
     const moving = parcels.data.filter(
       (parcel) => parcel.status === 'PICKED_UP' || parcel.status === 'OUT_FOR_DELIVERY',
     ).length;
     const delivered = parcels.data.filter((parcel) => parcel.status === 'DELIVERED').length;
     return [
       { label: 'In manifest', value: parcels.data.length, tone: 'default' as const },
-      { label: 'Pending release', value: pending, tone: 'muted' as const },
+      { label: 'Awaiting approval', value: awaiting, tone: 'muted' as const },
+      { label: 'Ready for pickup', value: ready, tone: 'route' as const },
       { label: 'On the road', value: moving, tone: 'route' as const },
       { label: 'Delivered', value: delivered, tone: 'delivery' as const },
     ];
@@ -139,17 +151,30 @@ function MerchantWorkspace() {
     },
     {
       id: 'cod',
-      header: 'COD',
+      header: 'Payment',
       render: (parcel) => (
-        <span className="font-mono text-[12px] tabular-nums text-ink">
-          {formatMoney(parcel.codAmount)}
-        </span>
+        <div>
+          <span className="font-mono text-[12px] tabular-nums text-ink">
+            {paymentTypeOf(parcel) === 'PREPAID'
+              ? 'Prepaid'
+              : formatMoney(collectibleAmount(parcel))}
+          </span>
+          <p className="mt-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-ink-muted">
+            {paymentLabel(paymentTypeOf(parcel))}
+          </p>
+        </div>
       ),
     },
     {
       id: 'status',
       header: 'Status',
-      render: (parcel) => <StatusBadge status={parcel.status} />,
+      mobileSpan: 2,
+      render: (parcel) => (
+        <div className="space-y-2">
+          <StatusBadge status={parcel.status} />
+          <OrderTimeline status={parcel.status} compact className="max-w-[310px]" />
+        </div>
+      ),
     },
     {
       id: 'booked',
@@ -281,9 +306,19 @@ function MerchantWorkspace() {
                   renderActions={(parcel) => {
                     if (parcel.status !== 'PENDING') {
                       return (
-                        <span className="font-mono text-[9px] uppercase tracking-[0.1em] text-ink-muted">
-                          Locked
-                        </span>
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            onClick={() => setViewing(parcel)}
+                          >
+                            <Eye />
+                            View
+                          </Button>
+                          <span className="font-mono text-[9px] uppercase tracking-[0.1em] text-ink-muted">
+                            Locked
+                          </span>
+                        </div>
                       );
                     }
                     if (confirmCancel === parcel.id) {
@@ -317,6 +352,14 @@ function MerchantWorkspace() {
                     }
                     return (
                       <div className="flex flex-wrap items-center justify-end gap-1.5">
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          onClick={() => setViewing(parcel)}
+                        >
+                          <Eye />
+                          View
+                        </Button>
                         <Button
                           variant="outline"
                           size="xs"
@@ -354,7 +397,7 @@ function MerchantWorkspace() {
             id="reports-heading"
             eyebrow="Close-out ledger"
             title="Daily summaries"
-            description="Delivered, failed and COD collected for each operating day. Admin sees the network; merchants see their own ledger."
+            description="Orders, delivered, failed, revenue, COD and the busiest zone for each operating day. Download any close-out as a print-ready PDF."
             actions={
               <Button variant="outline" size="sm" onClick={() => void reports.reload()} disabled={reports.loading}>
                 {reports.loading ? <Loader2 className="animate-spin" /> : <RefreshCw />}
@@ -372,6 +415,14 @@ function MerchantWorkspace() {
           </div>
         </section>
       </div>
+
+      <ParcelDetailSheet
+        parcel={viewing}
+        open={Boolean(viewing)}
+        onOpenChange={(open) => {
+          if (!open) setViewing(null);
+        }}
+      />
     </>
   );
 }
