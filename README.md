@@ -145,7 +145,18 @@ Every parcel detail sheet includes a QR code and copyable link for `/track/<trac
 
 ## Admin register
 
-The admin board has three tabs: **Active** (pending, approved, picked up, out for delivery), **Successful** (delivered, faded), and **Exceptions** (failed, returned, cancelled, signal tinted). In Active, unassigned rows and rows created in the last two hours get subtle tints and left borders; unassigned rows sort first.
+The admin board has three tabs: **Active** (pending, approved, waiting for rider, ready for pickup, out for delivery), **Successful** (delivered, faded), and **Exceptions** (failed, returned, cancelled, signal tinted). In Active, unapproved rows and rows created in the last two hours get subtle tints and left borders; unassigned rows sort first.
+
+## Rider assignment offers
+
+After approval, dispatch assigns a rider. The parcel becomes `ASSIGNED`, and only that rider sees the offer. The rider must accept or decline within 15 minutes (`RIDER_RESPONSE_MINUTES`).
+
+- Accept: `ASSIGNED → PICKED_UP`, shown as "Ready for pickup". The rider then marks out for delivery.
+- Decline: parcel returns to `APPROVED`, the rider is cleared, and the timeout job is removed.
+- No answer: the scheduler auto-declines with the same result.
+- Every decline is pushed to Redis under `admin:rider-declines`. The admin board polls it and shows a banner with the waybill, rider, and reason.
+
+Offers appear on the rider page within 10 seconds through polling, with Accept / Decline controls. Declines use preset reasons: too many parcels, outside route, off duty, or other with a note.
 
 ## Structured logs
 
@@ -378,7 +389,9 @@ Public tracking returns the current status and the timeline. It is cached in Red
 | `PATCH` | `/parcels/:id` | Merchant, own parcel, `PENDING` |
 | `POST` | `/parcels/:id/cancel` | Merchant, own parcel, `PENDING` |
 | `POST` | `/parcels/:id/approve` | Admin, `PENDING` parcel |
-| `POST` | `/parcels/:id/assign` | Admin, rider in the parcel zone, non-final parcel |
+| `POST` | `/parcels/:id/assign` | Admin, rider in the parcel zone, `APPROVED` or re-offer `ASSIGNED` |
+| `POST` | `/parcels/:id/accept` | Offered rider, `ASSIGNED` |
+| `POST` | `/parcels/:id/decline` | Offered rider, `ASSIGNED`, preset reason |
 | `POST` | `/parcels/:id/status` | Assigned rider, legal transition |
 | `GET` | `/reports/daily` | Merchant (own) or admin |
 | `GET` | `/reports/analytics?days=30` | Merchant (own) or admin |
@@ -386,6 +399,8 @@ Public tracking returns the current status and the timeline. It is cached in Red
 | `POST` | `/reports/export-quota` | Reserve one analytics export |
 | `DELETE` | `/reports/export-quota/:id` | Release a failed export |
 | `GET` | `/admin/intake/failed` | Admin |
+| `GET` | `/admin/rider-declines` | Admin |
+| `DELETE` | `/admin/rider-declines` | Admin |
 | `GET` | `/track/:trackingNo` | Public |
 
 ## Tests
@@ -482,6 +497,7 @@ For local runs, the API loads the root `.env` file. Docker Compose also reads it
 | `INTAKE_WINDOW_MINUTES` | `10` (`.env.example` uses `1` for development) | Delay before bulk-uploaded parcels are created |
 | `PICKUP_TIMEOUT_HOURS` | `48` | Auto-cancel a still-`PENDING` or `APPROVED` parcel after this long |
 | `STUCK_HOURS` | `8` | Mark an `OUT_FOR_DELIVERY` parcel delayed after this long |
+| `RIDER_RESPONSE_MINUTES` | `15` | Auto-decline a rider offer that gets no answer |
 | `PORT` | `3001` | API HTTP port |
 | `CLOUDINARY_CLOUD_NAME` | none | Cloudinary cloud for attachments and avatars |
 | `CLOUDINARY_API_KEY` | none | Cloudinary API key (server only) |

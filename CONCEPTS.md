@@ -494,6 +494,20 @@ If the queue hand-off fails after a successful upload, the API marks the row fai
 
 Every queue add/start/complete/fail/retry, scheduler fire/skip, cron lock/run, Redis cache hit/miss/set, rate-limit window/block, upload stage, and quota reserve/release/block emits one line. Values are stripped of newlines and capped, and logs never include passwords, receiver PII, or Cloudinary URLs. Grep for `code=` or `event=` when debugging.
 
+## 10. Rider assignment offers
+
+Approval and assignment are separate decisions.
+
+1. Admin approves: `PENDING → APPROVED`. No rider yet.
+2. Admin assigns a same-zone rider: `APPROVED → ASSIGNED`, `riderId` is set, an `ASSIGNED` event is written, and a delayed `rider-response-<parcelId>` job starts a 15-minute window.
+3. Rider accepts: `ASSIGNED → PICKED_UP` (Ready for pickup), timeout job removed.
+4. Rider declines: `ASSIGNED → APPROVED` with `riderId = NULL` in the same locked transaction, timeout job removed, and a Redis notice is pushed.
+5. No response: the scheduler performs the same decline with the source `scheduler` and logs `RIDER_OFFER_TIMEOUT`.
+
+Only the offered rider is inside the row scope, so no other rider can read or answer it. Generic status requests cannot move `APPROVED → PICKED_UP`; acceptance is a dedicated endpoint.
+
+Admin notices live in the Redis list `admin:rider-declines` (100 entries, 7-day TTL) and are read by `GET /admin/rider-declines`. The board polls every 12 seconds. This is deliberately not a durable table: it is an attention queue, while the parcel events table keeps the permanent audit trail.
+
 ## Cross-cutting correctness
 
 Four mechanisms keep the asynchronous parts from producing bad data:
