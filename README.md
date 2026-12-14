@@ -104,6 +104,63 @@ The worker is not optional: bulk uploads are queued by the API and only become p
 
 Open `http://localhost:3000` and sign in with any seed account. The app sends admins to `/admin`, merchants to `/merchant`, and riders to `/rider`. Public tracking is at `/track/<trackingNo>` and needs no login.
 
+## Merchant and rider self-service
+
+Every signed-in account has a **Profile** page in the sidebar (`/profile`).
+
+- Merchants edit name, phone, business/institution name, business type, business details, avatar, and password. Password changes require the current password.
+- Riders edit name, phone, avatar, and delivery region (Dhaka North / Dhaka South). Changing region never hides parcels already assigned to them.
+- Admins edit name, phone, avatar, and password.
+
+Merchant booking accepts a keyword-only delivery area filtered by zone. The API rejects an area that does not belong to the selected zone. Available keywords live in `api/src/common/areas.ts` and mirror in `web/lib/areas.ts`.
+
+A merchant can edit receiver details, area, payment type, COD amount, and attachments only while the parcel is `PENDING`. The edit locks at admin approval.
+
+## Invoice and note attachments
+
+A parcel can hold **two images** or **one image and one PDF**. Two PDFs, more than two files, unsupported types, images over 5 MB, and PDFs over 10 MB are rejected.
+
+Uploads use signed Cloudinary calls from the API. The API streams the file to Cloudinary, stores the metadata row as `QUEUED`, and enqueues a `parcel-attachment` job. The worker marks it `READY` or `FAILED` with a visible reason. File bytes never travel through Redis. Bulk bookings can attach files in the same multipart request.
+
+Set Cloudinary values in the server `.env` (never in web code or git):
+
+```dotenv
+CLOUDINARY_CLOUD_NAME=
+CLOUDINARY_API_KEY=
+CLOUDINARY_API_SECRET=
+CLOUDINARY_UPLOAD_PRESET=Carry me
+```
+
+Without these keys, the rest of the app still works and upload endpoints return a clear configuration error.
+
+## Analytics and export limits
+
+`/merchant/analytics` shows orders, delivered vs failed, COD/revenue trend, status mix, top delivery areas, and prepaid vs COD for the last 7, 30, or 90 days.
+
+The analytics PDF uses browser print-to-PDF. Each merchant gets **3 analytics exports per rolling 24 hours**; the page shows the remaining count and reset time, and the server enforces the limit with a per-merchant row lock. Daily summary PDFs stay unlimited.
+
+## Share a tracking link
+
+Every parcel detail sheet includes a QR code and copyable link for `/track/<trackingNo>`. The tracking number is the biller ID. The public page shows no operator sign-in link, and older completed timeline steps fade while the latest step stays prominent.
+
+## Admin register
+
+The admin board has three tabs: **Active** (pending, approved, picked up, out for delivery), **Successful** (delivered, faded), and **Exceptions** (failed, returned, cancelled, signal tinted). In Active, unassigned rows and rows created in the last two hours get subtle tints and left borders; unassigned rows sort first.
+
+## Structured logs
+
+Queue, scheduler, cron, Redis cache, rate-limit, upload, and export-quota events log one line with a stable event code and a reason:
+
+```text
+[Queue] event=intake.completed code=QUEUE_INTAKE_COMPLETED trackingNo=CL-... parcelId=...
+[Cron] event=lock.skipped code=CRON_LOCK_HELD key=cron:stuck-parcels job=mark-stuck-parcels
+[Redis] event=cache.hit code=REDIS_CACHE_HIT key=track:CL-...
+[Upload] event=attachment.accepted code=UPLOAD_ATTACHMENT_QUEUED parcelId=... kind=INVOICE
+[Reports] event=quota.blocked code=REPORT_QUOTA_BLOCKED userId=... used=3
+```
+
+Search the API or worker output for `event=` or a `code=` token. Logs never include passwords, receiver PII, or Cloudinary URLs.
+
 ## Seed credentials
 
 Every seeded account uses the password `Password123!`.
@@ -305,30 +362,41 @@ Public tracking returns the current status and the timeline. It is cached in Red
 | `POST` | `/auth/login` | Public |
 | `GET` | `/zones` | Any authenticated user |
 | `POST` | `/zones` | Admin |
+| `GET` | `/users/me` | Any authenticated user |
+| `PATCH` | `/users/me` | Any authenticated user (role-specific fields) |
+| `POST` | `/users/me/password` | Any authenticated user, current password required |
+| `POST` | `/users/me/avatar` | Any authenticated user |
 | `GET` | `/users` | Admin |
 | `POST` | `/users` | Admin |
-| `POST` | `/parcels/bulk` | Merchant |
+| `POST` | `/parcels/bulk` | Merchant; JSON or multipart with `row-<index>-INVOICE` / `row-<index>-NOTE` files |
 | `GET` | `/parcels` | Scoped to the caller |
 | `GET` | `/parcels/:id` | Scoped to the caller |
 | `GET` | `/parcels/:id/events` | Scoped to the caller |
+| `GET` | `/parcels/:id/attachments` | Scoped to the caller |
+| `POST` | `/parcels/:id/attachments` | Merchant, own parcel, `PENDING` |
+| `DELETE` | `/parcels/:id/attachments/:attachmentId` | Merchant, own parcel, `PENDING` |
 | `PATCH` | `/parcels/:id` | Merchant, own parcel, `PENDING` |
 | `POST` | `/parcels/:id/cancel` | Merchant, own parcel, `PENDING` |
 | `POST` | `/parcels/:id/approve` | Admin, `PENDING` parcel |
 | `POST` | `/parcels/:id/assign` | Admin, rider in the parcel zone, non-final parcel |
 | `POST` | `/parcels/:id/status` | Assigned rider, legal transition |
 | `GET` | `/reports/daily` | Merchant (own) or admin |
+| `GET` | `/reports/analytics?days=30` | Merchant (own) or admin |
+| `GET` | `/reports/export-quota` | Merchant (own) or admin |
+| `POST` | `/reports/export-quota` | Reserve one analytics export |
+| `DELETE` | `/reports/export-quota/:id` | Release a failed export |
 | `GET` | `/admin/intake/failed` | Admin |
 | `GET` | `/track/:trackingNo` | Public |
 
 ## Tests
 
-Only the ABAC policy has automated coverage: `api/src/policy/parcel-policy.spec.ts`, with 29 tests. The queue, scheduler, cron, and tracking behaviour is documented with manual verification steps.
+The API Jest suite covers the ABAC policy, rider visibility regression (`rider-visibility.spec.ts`), delivery-area keywords, and attachment rules: 44 tests across four specs.
 
 ```bash
-pnpm --filter @carry-me/api exec jest parcel-policy
+pnpm test
 ```
 
-The API Jest suite currently contains only this policy spec. See `CONCEPTS.md` for the manual checks.
+Queue, scheduler, cron, upload, and quota behaviour is documented with manual verification steps in `CONCEPTS.md`.
 
 ## Scaling workers
 
@@ -369,7 +437,7 @@ Reset only business data, keeping the schema and migration history:
 
 ```bash
 docker compose exec postgres psql -U carry -d carryme \
-  -c "TRUNCATE parcel_events, parcels, merchant_daily_summaries, users, zones CASCADE;"
+  -c "TRUNCATE parcel_attachments, report_exports, parcel_events, parcels, merchant_daily_summaries, users, zones CASCADE;"
 pnpm db:seed
 ```
 
@@ -415,6 +483,10 @@ For local runs, the API loads the root `.env` file. Docker Compose also reads it
 | `PICKUP_TIMEOUT_HOURS` | `48` | Auto-cancel a still-`PENDING` or `APPROVED` parcel after this long |
 | `STUCK_HOURS` | `8` | Mark an `OUT_FOR_DELIVERY` parcel delayed after this long |
 | `PORT` | `3001` | API HTTP port |
+| `CLOUDINARY_CLOUD_NAME` | none | Cloudinary cloud for attachments and avatars |
+| `CLOUDINARY_API_KEY` | none | Cloudinary API key (server only) |
+| `CLOUDINARY_API_SECRET` | none | Cloudinary API secret (server only, never commit) |
+| `CLOUDINARY_UPLOAD_PRESET` | `Carry me` | Signed upload preset |
 
 The web app does not read the root `.env`. It defaults to `http://localhost:3001`; to override, create `web/.env.local` with `NEXT_PUBLIC_API_URL=http://host:port`.
 
@@ -428,3 +500,6 @@ The web app does not read the root `.env`. It defaults to `http://localhost:3001
 - **A parcel is missing or still `PENDING` after upload.** It may be waiting for the next intake boundary, or the worker may not be running. Admin approval is required before a rider can pick it up. A parcel left `PENDING` or `APPROVED` beyond `PICKUP_TIMEOUT_HOURS` is auto-cancelled.
 - **Rider sees no collect amount.** The order is prepaid. Prepaid parcels store `0` and show "No collection".
 - **PDF button opens a blank tab.** Allow popups for `localhost:3000`; the report uses the browser print dialog, then choose "Save as PDF".
+- **Attachment upload fails with a configuration message.** Add the Cloudinary keys to the root `.env` and restart the API.
+- **Analytics export returns 429.** The merchant used all 3 analytics exports in the rolling 24-hour window. The page shows the reset time; daily summary PDFs are not limited.
+- **Area is rejected.** Pick a keyword suggested for the selected zone. The API rejects cross-zone areas such as Jatrabari in Dhaka North.

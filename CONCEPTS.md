@@ -463,6 +463,37 @@ There is no automated test for the cache or the rate limiter. Use the cache, rat
 
 ---
 
+## 6. Attachments and Cloudinary
+
+The API is the only holder of the Cloudinary secret. A merchant upload never streams file bytes through Redis.
+
+1. The controller receives one multipart file (or a bulk request with `row-<index>-INVOICE` / `row-<index>-NOTE` fields).
+2. `attachment-rules.ts` enforces the shape: at most two files, at most one PDF, images up to 5 MB and PDFs up to 10 MB.
+3. `CloudinaryService` streams the buffer to Cloudinary with the server-side key and secret.
+4. For an existing parcel, the API inserts a `parcel_attachments` row as `QUEUED` and enqueues `parcel-attachment` with only the row id and parcel id.
+5. `AttachmentWorker` marks the row `READY`, or `FAILED` with a reason after the retries are exhausted.
+6. Bulk bookings carry attachment metadata inside the intake job; the intake worker inserts the rows and the parcel in one transaction.
+
+If the queue hand-off fails after a successful upload, the API marks the row failed and deletes the Cloudinary asset. If a bulk upload fails partway, every asset already uploaded in that request is deleted. The UI polls queued rows every three seconds.
+
+## 7. Analytics export quota
+
+`report_exports` stores one row per reserved analytics export. `POST /reports/export-quota` runs in a transaction that first takes `SELECT ... FOR UPDATE` on the merchant's `users` row, then counts the last 24 hours. Two rapid clicks cannot both pass the check. The client reserves before opening the print window and releases the reservation if the popup is blocked, so a failed export never consumes quota. Daily summary PDFs are not counted.
+
+## 8. Delivery areas
+
+`api/src/common/areas.ts` holds keyword-only lists for Dhaka North and Dhaka South. The API canonicalises a submitted area and rejects a keyword that belongs to the other zone. The web mirrors the same lists in `web/lib/areas.ts` for suggestions only; the server is authoritative. Parcels created before this feature keep `area = null`.
+
+## 9. Structured logs
+
+`api/src/common/log.ts` formats one line per event:
+
+```text
+[scope] event=<what happened> code=<STABLE_CODE> key=value reason="..."
+```
+
+Every queue add/start/complete/fail/retry, scheduler fire/skip, cron lock/run, Redis cache hit/miss/set, rate-limit window/block, upload stage, and quota reserve/release/block emits one line. Values are stripped of newlines and capped, and logs never include passwords, receiver PII, or Cloudinary URLs. Grep for `code=` or `event=` when debugging.
+
 ## Cross-cutting correctness
 
 Four mechanisms keep the asynchronous parts from producing bad data:
@@ -495,10 +526,10 @@ Side effects happen **after** the transaction commits: cache invalidation, retry
 
 ## Running the tests
 
-Only the ABAC policy has automated coverage (`api/src/policy/parcel-policy.spec.ts`, 26 tests).
+The Jest suite covers the ABAC policy, a rider-visibility regression, delivery-area keywords, and attachment rules: 44 tests across four specs.
 
 ```bash
-pnpm --filter @carry-me/api exec jest parcel-policy
+pnpm test
 ```
 
 Everything else in this document is documented with the manual verification steps above.
