@@ -1,7 +1,9 @@
 'use client';
 
+import Link from 'next/link';
 import { useMemo, useState } from 'react';
 import {
+  ChartLine,
   CircleAlert,
   ClipboardList,
   Eye,
@@ -194,15 +196,23 @@ function MerchantWorkspace() {
         title="Outbound manifest"
         description="Book consignments in bulk, keep receiver details clean, and read the daily close-out. Every row is a waybill in the network."
         actions={
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={refreshAll}
-            disabled={parcels.loading}
-          >
-            {parcels.loading ? <Loader2 className="animate-spin" /> : <RefreshCw />}
-            Refresh
-          </Button>
+          <>
+            <Button variant="outline" size="sm" asChild>
+              <Link href="/merchant/analytics">
+                <ChartLine />
+                Analytics
+              </Link>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={refreshAll}
+              disabled={parcels.loading}
+            >
+              {parcels.loading ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+              Refresh
+            </Button>
+          </>
         }
       >
         <StatStrip items={stats} className="mt-6" />
