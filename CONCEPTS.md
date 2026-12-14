@@ -20,7 +20,7 @@ The short version: Postgres is the source of truth, Redis is the coordination la
 
 RBAC asks: "What is your role?" ABAC asks a richer question: "Who are you, what are you trying to do, and what are the attributes of this record?"
 
-In Carry Me, a role alone is not enough. A merchant may read parcels, but only their own. A rider may change a status, but only on a parcel assigned to them. An admin may assign a rider, but only a rider in the parcel's zone. And nobody may mutate a parcel that is already `DELIVERED`, `RETURNED`, or `CANCELLED`.
+In Carry Me, a role alone is not enough. A merchant may read parcels, but only their own. A rider may change a status, but only on an approved parcel assigned to them. An admin may approve a pending parcel and assign a rider, but only a rider in the parcel's zone. And nobody may mutate a parcel that is already `DELIVERED`, `RETURNED`, or `CANCELLED`.
 
 There are two layers:
 
@@ -76,7 +76,7 @@ The 404s are deliberate: out-of-scope IDs should not reveal that a record exists
 
 ### Automated test
 
-`api/src/policy/parcel-policy.spec.ts` is the ABAC matrix. It covers read access for all three roles, merchant edit/cancel only while `PENDING`, admin assignment only within the parcel zone, rider transitions only for assigned parcels, the scheduler-only `FAILED -> OUT_FOR_DELIVERY` rule, final-status immutability, and the SQL scope helper.
+`api/src/policy/parcel-policy.spec.ts` is the ABAC matrix. It covers read access for all three roles, merchant edit/cancel only while `PENDING`, admin approval only while `PENDING`, admin assignment only within the parcel zone, rider transitions only for assigned parcels after `APPROVED`, the scheduler-only `FAILED -> OUT_FOR_DELIVERY` rule, final-status immutability, and the SQL scope helper.
 
 ```bash
 pnpm --filter @carry-me/api exec jest parcel-policy
@@ -114,7 +114,7 @@ There are two queues:
 | `parcel-intake` | `intake` | `IntakeWorker` |
 | `parcel-schedule` | `auto-cancel`, `retry-delivery` | `ScheduleWorker` |
 
-An intake job carries everything needed to create one parcel: tracking number, merchant, zone, receiver fields, and COD amount. Its `jobId` is the tracking number itself, and it gets three attempts with exponential backoff starting at two seconds.
+An intake job carries everything needed to create one parcel: tracking number, merchant, zone, receiver fields, payment type, and COD amount. `PREPAID` jobs carry `0`. Its `jobId` is the tracking number itself, and it gets three attempts with exponential backoff starting at two seconds.
 
 ### Intake window
 
@@ -184,7 +184,7 @@ This is different from cron. A scheduler job belongs to a specific parcel and no
 
 | Job | Scheduled when | Fires | Guard |
 | --- | --- | --- | --- |
-| `auto-cancel` | Intake creates a `PENDING` parcel | After `PICKUP_TIMEOUT_HOURS` (default 48) | Only if still `PENDING` |
+| `auto-cancel` | Intake creates a `PENDING` parcel | After `PICKUP_TIMEOUT_HOURS` (default 48) | Only if still `PENDING` or `APPROVED` |
 | `retry-delivery` | A delivery attempt is marked `FAILED` | Next local 10:00 (tomorrow) in `TZ` | Only if still `FAILED` |
 
 The fixed job IDs are:
@@ -201,6 +201,7 @@ The ID is stable per parcel, so re-adding the same job does not create a second 
 A delayed job may become obsolete. A parcel might be delivered before its pickup timeout, or its state might change before the retry fires. Jobs therefore pass `expectedStatus` to `ParcelStatusService.changeStatus()`:
 
 ```ts
+{ source: 'scheduler', expectedStatuses: ['PENDING', 'APPROVED'] }
 { source: 'scheduler', expectedStatus: 'PENDING' }
 { source: 'scheduler', expectedStatus: 'FAILED' }
 ```
@@ -250,7 +251,7 @@ docker compose exec redis redis-cli ZRANGE bull:parcel-schedule:delayed 0 -1 WIT
 
 The members are job IDs and the scores are release timestamps. The `retry-delivery` job remains there until its release time.
 
-When a parcel is delivered before its timeout, the auto-cancel job still fires later, but the `expectedStatus: 'PENDING'` guard turns it into a no-op.
+When a parcel is delivered before its timeout, the auto-cancel job still fires later, but the `expectedStatuses: ['PENDING', 'APPROVED']` guard turns it into a no-op.
 
 ### Manual verification
 
@@ -264,7 +265,7 @@ There is no automated scheduler test. Use the pickup-timeout and retry steps abo
 
 Cron is a repeating wall-clock rule: "every 15 minutes" or "every day at 23:55". Unlike a scheduler job, it is not tied to one parcel. It sweeps the whole database.
 
-Carry Me has two cron jobs, and both run **only in the worker**. The HTTP API never imports `ScheduleModule`, so restarting or scaling the API cannot accidentally run housekeeping twice.
+Carry Me has three cron jobs, and all run **only in the worker**. The HTTP API never imports `ScheduleModule`, so restarting or scaling the API cannot accidentally run housekeeping twice.
 
 ### Where it lives
 
@@ -277,9 +278,10 @@ Carry Me has two cron jobs, and both run **only in the worker**. The HTTP API ne
 | Method | Schedule | Lock key / TTL | Work |
 | --- | --- | --- | --- |
 | `markStuckParcels()` | `*/15 * * * *` (minutes 0, 15, 30, 45) | `cron:stuck-parcels`, 14 min | Set `isDelayed = true` on `OUT_FOR_DELIVERY` parcels older than `STUCK_HOURS` |
-| `closeDailySummaries()` | `55 23 * * *` in `TZ` | `cron:daily-summaries`, 10 min | Upsert each merchant's delivered/failed/COD totals for the local day |
+| `closeDailySummaries()` | `55 23 * * *` in `TZ` | `cron:daily-summaries`, 10 min | Snapshot each merchant's orders, delivered/failed, COD, revenue and top zone for the local day |
+| `finalizePreviousDay()` | `5 0 * * *` in `TZ` | `cron:daily-summaries-final`, 10 min | Rewrite the previous local day after midnight so the 23:55–midnight gap is included |
 
-The delivered and failed counters come from the day's `parcel_events`, so a parcel that fails twice contributes two failed scans; COD is summed only for delivered events.
+The delivered and failed counters come from the day's `parcel_events`. Orders, prepaid count and top zone come from parcels created that local day. COD is summed only for delivered COD parcels. Prepaid parcels store `0`, so revenue mirrors cash collected and prepaid sales are shown as a count only.
 
 The 14-minute lock TTL for a 15-minute job covers normal runs. If a run somehow exceeded it, another replica could acquire the lock; the SQL is idempotent, so a repeated sweep remains safe.
 
@@ -390,11 +392,14 @@ Carry Me uses Redis for four things:
 | `ratelimit:track:<ip>` | string (counter) | 60 s | 20 requests/minute per IP |
 | `cron:stuck-parcels` | string (token) | 14 min | Cron lock |
 | `cron:daily-summaries` | string (token) | 10 min | Cron lock |
+| `cron:daily-summaries-final` | string (token) | 10 min | Previous-day finalize lock |
 | `bull:*` | mixed | managed by BullMQ | Queues, delayed jobs, retries |
 
 ### Tracking cache
 
 `TrackService.track()` checks `track:<trackingNo>` first. A miss queries Postgres for the parcel and its events, builds a payload with both `timeline` and `events`, then writes it with `EX 60`. Redis failures are logged and ignored: tracking still works from Postgres.
+
+The public payload includes status, event note, and structured `reasonCode` for a failed attempt. It never includes receiver name, phone, address, merchant identity, or COD amount.
 
 When `ParcelStatusService` commits a status change, it deletes the key. The next public request repopulates it. This is cache invalidation at the moment the underlying data changes, rather than waiting for the TTL.
 

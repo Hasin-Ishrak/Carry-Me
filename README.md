@@ -19,9 +19,24 @@ Business data lives in PostgreSQL. Redis carries queues, the tracking cache, rat
 - Docker Desktop or Docker Engine with Compose v2
 - Free host ports: `5434` (Postgres), `6381` (Redis), `3001` (API), `3000` (web)
 
-## Setup
+## One-command local development
 
 From the repository root:
+
+```bash
+pnpm install
+pnpm dev
+```
+
+`pnpm dev` creates `.env` when missing, starts Postgres and Redis in Docker, waits for both to become healthy, applies migrations, seeds demo accounts only when the database has no users, and starts the API, worker, and web app together. Press `Ctrl+C` once to stop all three.
+
+Open `http://localhost:3000`.
+
+The script stops any Docker `api` and `worker` containers first, because the local API and worker need ports `3001` and the Redis queues. Keep Docker Desktop running.
+
+## Setup
+
+If you prefer manual setup:
 
 ```bash
 cp .env.example .env
@@ -65,7 +80,7 @@ pnpm dev:web
 
 Seed is idempotent; running it again resets the seeded passwords and profile fields. If the seed runs before migrations have finished, wait for `Carry Me API listening` in `docker compose logs api`, then rerun the seed.
 
-## Option B: Local API and worker
+## Option B: Local API and worker manually
 
 Use Docker only for the stateful services:
 
@@ -135,6 +150,8 @@ MERCHANT=<merchant access token>
 
 ### 2. Check zones and upload a parcel
 
+Add `"paymentType": "COD"` for cash on delivery, or `"paymentType": "PREPAID"` when the customer already paid. For `PREPAID`, the API stores `codAmount: 0` and the rider never collects money.
+
 ```bash
 curl -s "$API/zones" -H "Authorization: Bearer $MERCHANT"
 ```
@@ -152,7 +169,8 @@ curl -s -X POST "$API/parcels/bulk" \
         "receiverName": "Ayesha Rahman",
         "receiverPhone": "+8801700000000",
         "receiverAddress": "House 12, Road 5, Banani",
-        "codAmount": 1200
+        "codAmount": 1200,
+        "paymentType": "COD"
       }
     ]
   }'
@@ -179,7 +197,7 @@ TRACKING=<tracking number, e.g. CL-261211-A7K2Q>
 
 Tracking numbers use `CL-YYMMDD-XXXXX`, where `YYMMDD` is the local date and `XXXXX` is five random alphanumeric characters.
 
-### 3. Log in as admin and assign a rider
+### 3. Log in as admin, approve the order, and assign a rider
 
 ```bash
 curl -s -X POST "$API/auth/login" \
@@ -191,13 +209,20 @@ curl -s -X POST "$API/auth/login" \
 ADMIN=<admin access token>
 ```
 
+Approve the pending order. This moves it from `PENDING` to `APPROVED`; the merchant and public tracker now show "Ready for pickup":
+
+```bash
+curl -s -X POST "$API/parcels/$PARCEL_ID/approve" \
+  -H "Authorization: Bearer $ADMIN"
+```
+
 Find riders if needed:
 
 ```bash
 curl -s "$API/users" -H "Authorization: Bearer $ADMIN"
 ```
 
-Assign `rider1` (Dhaka North) to the parcel:
+Assign `rider1` (Dhaka North) to the parcel. A rider cannot pick up a `PENDING` parcel; approval is required first.
 
 ```bash
 curl -s -X POST "$API/parcels/$PARCEL_ID/assign" \
@@ -221,7 +246,7 @@ RIDER=<rider access token>
 Status changes must follow the workflow:
 
 ```bash
-# PENDING -> PICKED_UP
+# APPROVED -> PICKED_UP
 curl -s -X POST "$API/parcels/$PARCEL_ID/status" \
   -H "Authorization: Bearer $RIDER" \
   -H "Content-Type: application/json" \
@@ -240,7 +265,16 @@ curl -s -X POST "$API/parcels/$PARCEL_ID/status" \
   -d '{"status":"DELIVERED","note":"Handed to receiver"}'
 ```
 
-From `OUT_FOR_DELIVERY`, a rider may also mark the parcel `FAILED`. The scheduler retries a first failure on the next day at 10:00 local time; a second failure is auto-returned.
+From `OUT_FOR_DELIVERY`, a rider may also mark the parcel `FAILED`. A failure reason is required:
+
+```bash
+curl -s -X POST "$API/parcels/$PARCEL_ID/status" \
+  -H "Authorization: Bearer $RIDER" \
+  -H "Content-Type: application/json" \
+  -d '{"status":"FAILED","reasonCode":"RECEIVER_UNAVAILABLE","note":"Nobody answered"}'
+```
+
+Valid reasons: `RECEIVER_UNAVAILABLE`, `WRONG_ADDRESS`, `REFUSED`, `PAYMENT_ISSUE`, `OTHER`. The scheduler retries a first failure on the next day at 10:00 local time; a second failure is auto-returned.
 
 See the event history:
 
@@ -279,6 +313,7 @@ Public tracking returns the current status and the timeline. It is cached in Red
 | `GET` | `/parcels/:id/events` | Scoped to the caller |
 | `PATCH` | `/parcels/:id` | Merchant, own parcel, `PENDING` |
 | `POST` | `/parcels/:id/cancel` | Merchant, own parcel, `PENDING` |
+| `POST` | `/parcels/:id/approve` | Admin, `PENDING` parcel |
 | `POST` | `/parcels/:id/assign` | Admin, rider in the parcel zone, non-final parcel |
 | `POST` | `/parcels/:id/status` | Assigned rider, legal transition |
 | `GET` | `/reports/daily` | Merchant (own) or admin |
@@ -287,7 +322,7 @@ Public tracking returns the current status and the timeline. It is cached in Red
 
 ## Tests
 
-Only the ABAC policy has automated coverage: `api/src/policy/parcel-policy.spec.ts`, with 26 tests. The queue, scheduler, cron, and tracking behaviour is documented with manual verification steps.
+Only the ABAC policy has automated coverage: `api/src/policy/parcel-policy.spec.ts`, with 29 tests. The queue, scheduler, cron, and tracking behaviour is documented with manual verification steps.
 
 ```bash
 pnpm --filter @carry-me/api exec jest parcel-policy
@@ -350,6 +385,8 @@ docker compose exec redis redis-cli FLUSHALL
 
 | Command | What it does |
 | --- | --- |
+| `pnpm dev` | Start Postgres, Redis, API, worker, and web together |
+| `pnpm dev:docker` | Start the full backend in Docker and web on the host |
 | `docker compose ps` | Service status |
 | `docker compose logs -f api worker` | Follow backend logs |
 | `docker compose restart worker` | Restart queue/cron consumers |
@@ -375,7 +412,7 @@ For local runs, the API loads the root `.env` file. Docker Compose also reads it
 | `JWT_SECRET` | local development value | Token signing secret |
 | `TZ` | `Asia/Dhaka` | Timezone for tracking dates, cron, retries |
 | `INTAKE_WINDOW_MINUTES` | `10` (`.env.example` uses `1` for development) | Delay before bulk-uploaded parcels are created |
-| `PICKUP_TIMEOUT_HOURS` | `48` | Auto-cancel a still-`PENDING` parcel after this long |
+| `PICKUP_TIMEOUT_HOURS` | `48` | Auto-cancel a still-`PENDING` or `APPROVED` parcel after this long |
 | `STUCK_HOURS` | `8` | Mark an `OUT_FOR_DELIVERY` parcel delayed after this long |
 | `PORT` | `3001` | API HTTP port |
 
@@ -388,4 +425,6 @@ The web app does not read the root `.env`. It defaults to `http://localhost:3001
 - **`relation ... does not exist`.** Run `pnpm db:migrate` (local) or restart the API container, which migrates on startup.
 - **`429 Too many tracking lookups`.** The public endpoint allows 20 requests per minute per IP. Wait a minute or delete the `ratelimit:track:*` key in Redis.
 - **Assignment is rejected.** The rider must have the same `zoneId` as the parcel. Seed riders are split between Dhaka North and Dhaka South.
-- **A parcel is missing or still `PENDING` after upload.** It may be waiting for the next intake boundary, or the worker may not be running. A parcel left `PENDING` beyond `PICKUP_TIMEOUT_HOURS` is auto-cancelled.
+- **A parcel is missing or still `PENDING` after upload.** It may be waiting for the next intake boundary, or the worker may not be running. Admin approval is required before a rider can pick it up. A parcel left `PENDING` or `APPROVED` beyond `PICKUP_TIMEOUT_HOURS` is auto-cancelled.
+- **Rider sees no collect amount.** The order is prepaid. Prepaid parcels store `0` and show "No collection".
+- **PDF button opens a blank tab.** Allow popups for `localhost:3000`; the report uses the browser print dialog, then choose "Save as PDF".
