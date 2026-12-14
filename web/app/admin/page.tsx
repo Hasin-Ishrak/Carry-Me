@@ -370,6 +370,8 @@ function AdminWorkspace() {
       ridersLoading={users.loading && users.data.length === 0}
       ridersError={users.error}
       onOpen={(target) => setAssignTarget(target)}
+      onApprove={(target) => setApproveTarget(target)}
+      approving={approvingId === parcel.id}
     />
   );
 
@@ -814,20 +816,6 @@ function AdminWorkspace() {
                         rowClassName={(parcel) => activeRowClassName(parcel, now)}
                         renderActions={(parcel) => (
                           <div className="flex flex-wrap items-center justify-end gap-1.5">
-                            {parcel.status === 'PENDING' && (
-                              <Button
-                                size="xs"
-                                onClick={() => setApproveTarget(parcel)}
-                                disabled={approvingId === parcel.id}
-                              >
-                                {approvingId === parcel.id ? (
-                                  <Loader2 className="animate-spin" />
-                                ) : (
-                                  <Check />
-                                )}
-                                Approve
-                              </Button>
-                            )}
                             <Button
                               variant="outline"
                               size="xs"

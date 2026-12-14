@@ -147,13 +147,15 @@ Every parcel detail sheet includes a QR code and copyable link for `/track/<trac
 
 The admin board has three tabs: **Active** (pending, approved, waiting for rider, ready for pickup, out for delivery), **Successful** (delivered, faded), and **Exceptions** (failed, returned, cancelled, signal tinted). In Active, unapproved rows and rows created in the last two hours get subtle tints and left borders; unassigned rows sort first.
 
+The next step sits inside the **Rider assignment** cell. A `PENDING` parcel shows `Unassigned` / `Approve first` with an **Approve** button below; the Actions column holds only **View**. After approval, the same cell shows `Awaiting rider` with **Assign rider** (`Reassign` when `ASSIGNED`).
+
 The board refreshes itself every 10 seconds and again when the tab regains focus, and shows how long ago it last synced. A manual **Refresh board** button stays available. While any dialog is open the polling pauses, so a rider picker never moves under the pointer.
 
 Merchant uploads spend `INTAKE_WINDOW_MINUTES` in the BullMQ intake queue before the worker turns them into parcels. The **Arriving soon** strip above the register lists those queued jobs with a live countdown to release, so the gap is visible instead of looking like a lost booking. The strip reads `GET /admin/intake/queued`, which merges the queue's `waiting` and `delayed` jobs.
 
 ## Rider assignment offers
 
-After approval, dispatch opens **Assign rider** and sends the offer. The picker groups riders by their current region and lists the parcel's own region first. The parcel becomes `ASSIGNED`, and only that rider sees the offer. The rider must accept or decline within 15 minutes (`RIDER_RESPONSE_MINUTES`).
+Admin approves a `PENDING` parcel first, which leaves it `APPROVED` and awaiting a rider. Then dispatch opens **Assign rider** in the Rider assignment cell and sends the offer. The picker groups riders by their current region and lists the parcel's own region first. The parcel becomes `ASSIGNED`, and only that rider sees the offer. The rider must accept or decline within 15 minutes (`RIDER_RESPONSE_MINUTES`).
 
 Dispatch may assign a rider from another region after a confirmation prompt (`Assign anyway`). The parcel event note records `cross-zone, confirmed by dispatch`, and the log line carries `crossZone=true`. A rider who changes region keeps every offer already sent to them; only new assignments use the new region.
 

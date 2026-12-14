@@ -505,8 +505,8 @@ Every queue add/start/complete/fail/retry, scheduler fire/skip, cron lock/run, R
 
 Approval and assignment are separate decisions.
 
-1. Admin approves: `PENDING → APPROVED`. No rider yet.
-2. Admin assigns a rider: `APPROVED → ASSIGNED`, `riderId` is set, an `ASSIGNED` event is written, and a delayed `rider-response-<parcelId>` job starts a 15-minute window. Same-zone riders are listed first; a cross-zone rider is allowed after the admin confirms the warning, and the event note records `cross-zone, confirmed by dispatch`.
+1. Admin approves: `PENDING → APPROVED`. No rider yet. On the admin board the **Approve** button sits inside the **Rider assignment** cell, below the `Unassigned` / `Approve first` hint; the Actions column holds only **View**.
+2. Admin assigns a rider: `APPROVED → ASSIGNED`, `riderId` is set, an `ASSIGNED` event is written, and a delayed `rider-response-<parcelId>` job starts a 15-minute window. The same cell now shows `Awaiting rider` with **Assign rider** (or `Reassign` for `ASSIGNED`). Same-zone riders are listed first; a cross-zone rider is allowed after the admin confirms the warning, and the event note records `cross-zone, confirmed by dispatch`.
 3. Rider accepts: `ASSIGNED → PICKED_UP` (Ready for pickup), timeout job removed.
 4. Rider declines: `ASSIGNED → APPROVED` with `riderId = NULL` in the same locked transaction, timeout job removed, and a Redis notice is pushed.
 5. No response: the scheduler performs the same decline with the source `scheduler` and logs `RIDER_OFFER_TIMEOUT`.
