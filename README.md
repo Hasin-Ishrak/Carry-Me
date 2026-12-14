@@ -180,6 +180,8 @@ Queue, scheduler, cron, Redis cache, rate-limit, upload, and export-quota events
 
 Search the API or worker output for `event=` or a `code=` token. Logs never include passwords, receiver PII, or Cloudinary URLs.
 
+`pnpm dev` streams API, worker, and web output in one terminal with `[api]`, `[worker]`, and `[web]` prefixes. In VS Code, run the task **Carry Me: dev** for the same stream in a dedicated terminal panel. Grep for `code=` tokens such as `REDIS_`, `QUEUE_`, and `CRON_` to follow connection, worker, and scheduler lifecycle events.
+
 ## Seed credentials
 
 Every seeded account uses the password `Password123!`.

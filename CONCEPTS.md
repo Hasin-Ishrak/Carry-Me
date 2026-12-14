@@ -464,6 +464,10 @@ docker compose exec redis redis-cli --scan --pattern 'bull:*'
 docker compose exec redis redis-cli --scan --pattern 'cron:*'
 ```
 
+### Connection logs
+
+`RedisService` logs `connect`, `ready`, `close`, `reconnecting`, and `error` events for the shared client and every BullMQ connection. `pnpm dev` (or the VS Code task **Carry Me: dev**) prints `[api]` and `[worker]` lines in one terminal. Grep for `code=REDIS_` to see connection lifecycle; credentials and URLs are never logged.
+
 ### Manual verification
 
 There is no automated test for the cache or the rate limiter. Use the cache, rate-limit, and key-inspection steps above to confirm both behaviours.
