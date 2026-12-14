@@ -277,6 +277,11 @@ export class ParcelsService {
 
   async assign(user: AuthUser, id: string, riderId: string) {
     const parcel = await this.findReadable(user, id);
+    if (parcel.status === 'ASSIGNED') {
+      throw new ConflictException(
+        'Offer is still pending. Wait for the rider to decline or the offer to expire.',
+      );
+    }
 
     const [rider] = await db
       .select({ id: users.id, name: users.name, role: users.role, zoneId: users.zoneId })
@@ -303,32 +308,13 @@ export class ParcelsService {
     // CONCEPT: ABAC - dispatch may cross zones after confirming the warning.
     const crossZone = rider.zoneId !== null && rider.zoneId !== parcel.zoneId;
     const zoneNote = crossZone ? ' (cross-zone, confirmed by dispatch)' : '';
-    let updated: Parcel | null = null;
-
-    if (parcel.status === 'APPROVED') {
-      updated = await this.statusService.changeStatus(id, 'ASSIGNED', {
-        source: 'admin',
-        actorId: user.id,
-        note: `Assignment offered to ${rider.name}${zoneNote}`,
-        expectedStatus: 'APPROVED',
-        riderId: rider.id,
-      });
-    } else if (parcel.status === 'ASSIGNED') {
-      const [row] = await db
-        .update(parcels)
-        .set({ riderId: rider.id, updatedAt: new Date() })
-        .where(and(eq(parcels.id, id), eq(parcels.status, 'ASSIGNED')))
-        .returning();
-      if (row) {
-        await db.insert(parcelEvents).values({
-          parcelId: id,
-          status: 'ASSIGNED',
-          actorId: user.id,
-          note: `Assignment re-offered to ${rider.name}${zoneNote}`,
-        });
-      }
-      updated = row ?? null;
-    }
+    const updated = await this.statusService.changeStatus(id, 'ASSIGNED', {
+      source: 'admin',
+      actorId: user.id,
+      note: `Assignment offered to ${rider.name}${zoneNote}`,
+      expectedStatus: 'APPROVED',
+      riderId: rider.id,
+    });
 
     if (!updated) throw new ConflictException('Parcel is no longer awaiting a rider');
 
@@ -338,8 +324,8 @@ export class ParcelsService {
       parcelId: updated.id,
       trackingNo: updated.trackingNo,
       riderId: rider.id,
-      reassigned: parcel.status === 'ASSIGNED',
       crossZone,
+      offerExpiresAt: updated.offerExpiresAt?.toISOString(),
     });
 
     return updated;

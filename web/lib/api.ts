@@ -17,6 +17,7 @@ import type {
   ParcelStatus,
   QueuedIntakeJob,
   RiderDeclineNotice,
+  RiderEarnings,
   TrackInfo,
   UpdateParcelInput,
   UpdateProfileInput,
@@ -300,6 +301,10 @@ export const api = {
 
   analytics(days = 30) {
     return request<MerchantAnalytics>(`/reports/analytics?days=${days}`);
+  },
+
+  riderEarnings(days = 30) {
+    return request<RiderEarnings>(`/reports/rider-earnings?days=${days}`);
   },
 
   exportQuota() {

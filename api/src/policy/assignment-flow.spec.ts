@@ -50,10 +50,10 @@ describe('assignment flow policy', () => {
       ).toBe(true);
     });
 
-    it('re-offers an ASSIGNED parcel to a rider in the same zone', () => {
+    it('rejects reassignment while an ASSIGNED offer is waiting', () => {
       expect(
         can(admin, { kind: 'assign', rider: sameZoneRider }, parcel({ status: 'ASSIGNED' })),
-      ).toBe(true);
+      ).toBe(false);
     });
 
     it('rejects a PENDING parcel', () => {
@@ -70,28 +70,21 @@ describe('assignment flow policy', () => {
       }
     });
 
-    it('allows a rider from another zone, including on re-offer', () => {
+    it('allows a rider from another zone on an approved parcel', () => {
       expect(
         can(admin, { kind: 'assign', rider: otherZoneRider }, parcel({ status: 'APPROVED' })),
       ).toBe(true);
       expect(
         can(admin, { kind: 'assign', rider: otherZoneRider }, parcel({ status: 'ASSIGNED' })),
-      ).toBe(true);
+      ).toBe(false);
     });
 
-    it('allows a rider with no zone', () => {
+    it('allows a rider with no zone on an approved parcel', () => {
       expect(
         can(
           admin,
           { kind: 'assign', rider: { id: 'rider-3', role: 'RIDER', zoneId: null } },
           parcel({ status: 'APPROVED' }),
-        ),
-      ).toBe(true);
-      expect(
-        can(
-          admin,
-          { kind: 'assign', rider: { id: 'rider-3', role: 'RIDER', zoneId: null } },
-          parcel({ status: 'ASSIGNED' }),
         ),
       ).toBe(true);
     });

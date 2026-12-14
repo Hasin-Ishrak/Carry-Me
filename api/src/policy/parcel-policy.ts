@@ -62,12 +62,9 @@ export function can(
 
     case 'assign':
       // Dispatch may cross zone boundaries; the UI warns and the event note
-      // records it. Same zone is the recommended default, not a hard rule.
-      return (
-        isAdmin &&
-        (parcel.status === 'APPROVED' || parcel.status === 'ASSIGNED') &&
-        action.rider.role === 'RIDER'
-      );
+      // records it. Reassignment waits until the current offer is declined or
+      // expires, which returns the parcel to APPROVED.
+      return isAdmin && parcel.status === 'APPROVED' && action.rider.role === 'RIDER';
 
     case 'changeStatus':
       return assignedToRider && canRiderTransition(parcel.status, action.target);

@@ -1,0 +1,1 @@
+ALTER TABLE "parcels" ADD COLUMN "offer_expires_at" timestamp with time zone;

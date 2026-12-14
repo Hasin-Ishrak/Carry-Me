@@ -217,6 +217,10 @@ function AdminWorkspace() {
   }, [parcels.data, registerTab]);
 
   const queuedJobs = queue.data;
+  const activeOffers = useMemo(
+    () => parcels.data.filter((parcel) => parcel.status === 'ASSIGNED').length,
+    [parcels.data],
+  );
 
   // Silent sweep. Polling must never blank the register or flash an error
   // banner, so every resource reload skips its loading/error reset.
@@ -270,10 +274,10 @@ function AdminWorkspace() {
     setNow(Date.now());
     const timer = window.setInterval(
       () => setNow(Date.now()),
-      queuedJobs.length > 0 ? 1_000 : 5_000,
+      queuedJobs.length > 0 || activeOffers > 0 ? 1_000 : 5_000,
     );
     return () => window.clearInterval(timer);
-  }, [queuedJobs.length]);
+  }, [queuedJobs.length, activeOffers]);
 
   const initialSettled =
     !parcels.loading && !users.loading && !zones.loading && !intake.loading && !queue.loading;
@@ -294,6 +298,23 @@ function AdminWorkspace() {
     lastReleaseRefresh.current = stamp;
     void syncBoard();
   }, [now, queuedJobs, syncBoard]);
+
+  // A rider offer reaching its expiry means the worker is about to bounce the
+  // parcel back to APPROVED. Pull the board at most once per 5s.
+  useEffect(() => {
+    if (activeOffers === 0) return;
+    const expired = parcels.data.some((parcel) => {
+      if (parcel.status !== 'ASSIGNED' || !parcel.offerExpiresAt) return false;
+      const expires = new Date(parcel.offerExpiresAt).getTime();
+      return Number.isFinite(expires) && expires <= now;
+    });
+    if (!expired) return;
+
+    const stamp = Date.now();
+    if (stamp - lastReleaseRefresh.current < RELEASE_REFRESH_MS) return;
+    lastReleaseRefresh.current = stamp;
+    void syncBoard();
+  }, [now, activeOffers, parcels.data, syncBoard]);
 
   const stats = useMemo(() => {
     const awaiting = parcels.data.filter((parcel) => parcel.status === 'PENDING').length;
@@ -335,7 +356,7 @@ function AdminWorkspace() {
       ),
     );
     setNotice(
-      `${parcelTrackingNo(parcel)} offer sent to ${rider.name}. Waiting for the rider to accept.`,
+      `${parcelTrackingNo(parcel)} offer sent to ${rider.name}. Reassign unlocks if the rider declines or the offer expires.`,
     );
     // A fast decline can land right after the assignment; pull the notice feed.
     setDeclineRefreshKey((value) => value + 1);
@@ -372,6 +393,7 @@ function AdminWorkspace() {
       onOpen={(target) => setAssignTarget(target)}
       onApprove={(target) => setApproveTarget(target)}
       approving={approvingId === parcel.id}
+      now={now}
     />
   );
 
@@ -678,7 +700,7 @@ function AdminWorkspace() {
             id="all-parcels-heading"
             eyebrow="Manifest"
             title="Parcel register"
-            description="Active work, completed deliveries and exceptions sit in separate tabs. Assignment lists riders in the parcel zone first; a rider from another zone is allowed after you confirm. Final parcels are locked."
+            description="Active work, completed deliveries and exceptions sit in separate tabs. Assignment lists riders in the parcel zone first; a rider from another zone is allowed after you confirm. Reassign stays locked while an offer is pending; final parcels are locked."
             actions={<Badge variant="secondary">{parcels.data.length} total</Badge>}
           />
 

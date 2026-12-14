@@ -111,10 +111,6 @@ export function AssignRiderDialog({
     selectedRider && (selectedRider.zoneId ?? null) !== parcelZoneId,
   );
 
-  const currentRider =
-    parcel?.rider ?? riders.find((rider) => rider.id === parcel?.riderId) ?? null;
-  const reassigning = parcel?.status === 'ASSIGNED';
-
   if (!parcel) return null;
 
   async function confirm() {
@@ -143,21 +139,11 @@ export function AssignRiderDialog({
     >
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>{reassigning ? 'Reassign this parcel' : 'Assign a rider'}</DialogTitle>
+          <DialogTitle>Assign a rider</DialogTitle>
           <DialogDescription>
             {`Waybill ${parcelTrackingNo(parcel)} · ${parcel.receiverName} · ${parcelZoneName} · ${statusMeta(parcel.status).label}. Riders in the parcel zone are listed first; a rider from another zone needs an extra confirmation.`}
           </DialogDescription>
         </DialogHeader>
-
-        {reassigning && (
-          <div className="mt-4 border-l-2 border-route bg-route-soft/60 px-3 py-2">
-            <p className="text-[11px] leading-relaxed text-ink">
-              {currentRider
-                ? `Currently offered to ${currentRider.name}. Sending a new offer replaces it.`
-                : 'An offer is already out. Sending a new offer replaces it.'}
-            </p>
-          </div>
-        )}
 
         <div className="mt-4">
           {riders.length === 0 ? (

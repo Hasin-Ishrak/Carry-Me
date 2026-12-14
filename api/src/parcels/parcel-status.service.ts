@@ -16,6 +16,7 @@ import {
 } from '../common/domain';
 import { db } from '../db/client';
 import { parcelEvents, parcels, type Parcel } from '../db/schema';
+import { envNumber } from '../queues/queue.constants';
 import { QueuesService } from '../queues/queues.service';
 import { RedisService } from '../redis/redis.service';
 
@@ -94,6 +95,9 @@ export class ParcelStatusService {
       }
 
       const attempts = to === 'FAILED' ? parcel.attempts + 1 : parcel.attempts;
+      const offerMinutes = envNumber('RIDER_RESPONSE_MINUTES', 15);
+      const offerExpiresAt =
+        to === 'ASSIGNED' ? new Date(Date.now() + offerMinutes * 60_000) : null;
 
       const [row] = await tx
         .update(parcels)
@@ -102,6 +106,7 @@ export class ParcelStatusService {
           attempts,
           isDelayed: false,
           updatedAt: new Date(),
+          offerExpiresAt,
           ...(options.riderId !== undefined ? { riderId: options.riderId } : {}),
         })
         .where(eq(parcels.id, parcelId))

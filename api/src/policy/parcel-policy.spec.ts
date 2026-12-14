@@ -318,14 +318,21 @@ describe('parcel policy', () => {
       ).toBe(true);
     });
 
-    it('allows re-offering an already assigned parcel in the same zone', () => {
+    it('rejects reassignment while an offer is pending', () => {
       expect(
         can(
           admin,
           { kind: 'assign', rider: riderCandidate },
           parcel({ status: 'ASSIGNED' }),
         ),
-      ).toBe(true);
+      ).toBe(false);
+      expect(
+        can(
+          admin,
+          { kind: 'assign', rider: riderCandidate },
+          parcel({ status: 'PICKED_UP' }),
+        ),
+      ).toBe(false);
     });
 
     it('rejects a pending parcel', () => {
@@ -334,7 +341,7 @@ describe('parcel policy', () => {
       ).toBe(false);
     });
 
-    it('allows a rider from another zone on approved and assigned parcels', () => {
+    it('allows a rider from another zone on an approved parcel', () => {
       expect(
         can(
           admin,
@@ -348,7 +355,7 @@ describe('parcel policy', () => {
           { kind: 'assign', rider: otherZoneRider },
           parcel({ status: 'ASSIGNED' }),
         ),
-      ).toBe(true);
+      ).toBe(false);
     });
 
     it('allows a rider with no zone', () => {

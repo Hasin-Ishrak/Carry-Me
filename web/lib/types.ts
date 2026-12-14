@@ -78,6 +78,7 @@ export interface Parcel {
   paymentType?: PaymentType;
   attempts?: number;
   isDelayed?: boolean;
+  offerExpiresAt?: string | null;
   createdAt: string;
   updatedAt?: string | null;
   releaseAt?: string | null;
@@ -213,6 +214,30 @@ export interface RiderDeclineNotice {
   reason: string;
   note: string | null;
   createdAt: string;
+}
+
+export interface RiderEarningsDay {
+  date: string;
+  delivered: number;
+  baseDeliveries: number;
+  boostedDeliveries: number;
+  earnings: number;
+}
+
+export interface RiderEarnings {
+  days: number;
+  from: string;
+  to: string;
+  rates: { base: number; boosted: number; threshold: number };
+  totals: {
+    delivered: number;
+    earnings: number;
+    todayDelivered: number;
+    todayEarnings: number;
+    todayRate: number;
+    remainingToTier: number;
+  };
+  daily: RiderEarningsDay[];
 }
 
 export interface DailyReport {

@@ -10,6 +10,16 @@ import type { Parcel, User } from '@/lib/types';
  * Register cell for the rider assignment column. It shows the next step and
  * opens the approve or assign dialog; those dialogs own the API calls.
  */
+function offerCountdown(expiresAt: string | null | undefined, now: number): string | null {
+  if (!expiresAt) return null;
+  const expires = new Date(expiresAt).getTime();
+  if (!Number.isFinite(expires)) return null;
+  const remainingSeconds = Math.max(0, Math.ceil((expires - now) / 1000));
+  const minutes = Math.floor(remainingSeconds / 60);
+  const seconds = remainingSeconds % 60;
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+
 export function AssignmentCell({
   parcel,
   riders,
@@ -18,6 +28,7 @@ export function AssignmentCell({
   onOpen,
   onApprove,
   approving,
+  now,
 }: {
   parcel: Parcel;
   riders: User[];
@@ -26,6 +37,7 @@ export function AssignmentCell({
   onOpen: (parcel: Parcel) => void;
   onApprove: (parcel: Parcel) => void;
   approving?: boolean;
+  now?: number;
 }) {
   const currentRider =
     riders.find((rider) => rider.id === parcel.riderId) ?? parcel.rider ?? null;
@@ -33,13 +45,17 @@ export function AssignmentCell({
   const rosterBlocked = Boolean(ridersError);
   const rosterLoading = Boolean(ridersLoading) && riders.length === 0;
 
-  const assignButton = (label: string, variant: 'default' | 'outline' = 'outline') => (
+  const assignButton = (
+    label: string,
+    variant: 'default' | 'outline' = 'outline',
+    forcedDisabled = false,
+  ) => (
     <Button
       type="button"
       size="xs"
       variant={variant}
       onClick={() => onOpen(parcel)}
-      disabled={rosterBlocked || rosterLoading}
+      disabled={forcedDisabled || rosterBlocked || rosterLoading}
       aria-label={`${label} for waybill ${parcelTrackingNo(parcel)}`}
     >
       <UserPlus />
@@ -82,20 +98,19 @@ export function AssignmentCell({
   }
 
   if (parcel.status === 'ASSIGNED') {
+    const countdown = offerCountdown(parcel.offerExpiresAt, now ?? Date.now());
     return (
       <div className="w-full max-w-[230px] text-left">
         <p className="truncate text-[12px] font-medium text-ink">
           Waiting for rider: {riderName}
         </p>
-        <div className="mt-1.5">{assignButton('Reassign')}</div>
-        {rosterBlocked && (
-          <p className="mt-1 font-mono text-[8px] uppercase tracking-[0.08em] text-destructive">
-            Rider roster unavailable
-          </p>
-        )}
-        {!rosterBlocked && rosterLoading && (
-          <p className="mt-1 font-mono text-[8px] uppercase tracking-[0.08em] text-ink-muted">
-            Loading roster…
+        <div className="mt-1.5">{assignButton('Reassign', 'outline', true)}</div>
+        <p className="mt-1 text-[10px] leading-snug text-ink-muted">
+          Reassign unlocks if the rider declines or the offer expires
+        </p>
+        {countdown !== null && (
+          <p className="mt-0.5 font-mono text-[9px] tabular-nums uppercase tracking-[0.08em] text-ink-muted">
+            Offer expires in {countdown}
           </p>
         )}
       </div>

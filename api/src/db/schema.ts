@@ -68,6 +68,7 @@ export const parcels = pgTable(
     status: text('status').$type<ParcelStatus>().notNull().default('PENDING'),
     attempts: integer('attempts').notNull().default(0),
     isDelayed: boolean('is_delayed').notNull().default(false),
+    offerExpiresAt: timestamptz('offer_expires_at'),
     createdAt: timestamptz('created_at').notNull().defaultNow(),
     updatedAt: timestamptz('updated_at').notNull().defaultNow(),
   },
