@@ -70,6 +70,13 @@ export function getStoredUser(): AuthUser | null {
       email: parsed.email,
       role: parsed.role,
       zoneId: typeof parsed.zoneId === 'string' ? parsed.zoneId : null,
+      zoneName: typeof parsed.zoneName === 'string' ? parsed.zoneName : null,
+      phone: typeof parsed.phone === 'string' ? parsed.phone : null,
+      businessName: typeof parsed.businessName === 'string' ? parsed.businessName : null,
+      businessType: typeof parsed.businessType === 'string' ? parsed.businessType : null,
+      businessDetails:
+        typeof parsed.businessDetails === 'string' ? parsed.businessDetails : null,
+      avatarUrl: typeof parsed.avatarUrl === 'string' ? parsed.avatarUrl : null,
     };
   } catch {
     return null;
@@ -84,6 +91,32 @@ export function setSession(accessToken: string, user: AuthUser): void {
   } catch {
     // Storage can be unavailable in private browsing; the session simply won't persist.
   }
+}
+
+/**
+ * Persists profile edits without dropping the existing session fields.
+ * AppShell listens for the update event so the sidebar refreshes immediately.
+ */
+export function saveStoredUser(user: AuthUser): AuthUser {
+  if (typeof window === 'undefined') return user;
+  const current = getStoredUser();
+  const next: AuthUser = {
+    ...current,
+    ...user,
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    role: user.role,
+  };
+  try {
+    window.localStorage.setItem(USER_KEY, JSON.stringify(next));
+    window.dispatchEvent(
+      new CustomEvent<AuthUser>('carry-me:user-updated', { detail: next }),
+    );
+  } catch {
+    // Nothing else to do; the page still holds the fresh values in memory.
+  }
+  return next;
 }
 
 export function clearSession(): void {

@@ -4,7 +4,7 @@ import { eq } from 'drizzle-orm';
 import bcrypt from 'bcrypt';
 
 import { db } from '../db/client';
-import { users } from '../db/schema';
+import { users, zones } from '../db/schema';
 
 @Injectable()
 export class AuthService {
@@ -12,8 +12,22 @@ export class AuthService {
 
   async login(email: string, password: string) {
     const [user] = await db
-      .select()
+      .select({
+        id: users.id,
+        name: users.name,
+        email: users.email,
+        role: users.role,
+        zoneId: users.zoneId,
+        zoneName: zones.name,
+        passwordHash: users.passwordHash,
+        phone: users.phone,
+        businessName: users.businessName,
+        businessType: users.businessType,
+        businessDetails: users.businessDetails,
+        avatarUrl: users.avatarUrl,
+      })
       .from(users)
+      .leftJoin(zones, eq(zones.id, users.zoneId))
       .where(eq(users.email, email.toLowerCase()))
       .limit(1);
 
@@ -37,6 +51,13 @@ export class AuthService {
         name: user.name,
         email: user.email,
         role: user.role,
+        zoneId: user.zoneId,
+        zoneName: user.zoneName,
+        phone: user.phone,
+        businessName: user.businessName,
+        businessType: user.businessType,
+        businessDetails: user.businessDetails,
+        avatarUrl: user.avatarUrl,
       },
     };
   }

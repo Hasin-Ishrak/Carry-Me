@@ -25,6 +25,12 @@ export interface AuthUser {
   email: string;
   role: Role;
   zoneId?: string | null;
+  zoneName?: string | null;
+  phone?: string | null;
+  businessName?: string | null;
+  businessType?: string | null;
+  businessDetails?: string | null;
+  avatarUrl?: string | null;
 }
 
 export interface LoginResponse {
@@ -66,6 +72,7 @@ export interface Parcel {
   receiverName: string;
   receiverPhone?: string | null;
   receiverAddress: string;
+  area?: string | null;
   codAmount: number | string;
   paymentType?: PaymentType;
   attempts?: number;
@@ -88,6 +95,7 @@ export interface BulkParcelInput {
   receiverName: string;
   receiverPhone: string;
   receiverAddress: string;
+  area?: string;
   codAmount: number;
   paymentType: PaymentType;
 }
@@ -101,6 +109,92 @@ export interface UpdateParcelInput {
   receiverName?: string;
   receiverPhone?: string;
   receiverAddress?: string;
+  area?: string | null;
+  paymentType?: PaymentType;
+  codAmount?: number;
+}
+
+export type AttachmentKind = 'INVOICE' | 'NOTE';
+export type AttachmentStatus = 'QUEUED' | 'READY' | 'FAILED';
+
+export interface ParcelAttachment {
+  id: string;
+  parcelId: string;
+  kind: AttachmentKind;
+  fileName: string;
+  mimeType: string;
+  bytes: number;
+  secureUrl: string;
+  publicId: string;
+  status: AttachmentStatus;
+  failureReason?: string | null;
+  createdAt: string;
+}
+
+export interface UpdateProfileInput {
+  name?: string;
+  phone?: string;
+  businessName?: string;
+  businessType?: string;
+  businessDetails?: string;
+  avatarUrl?: string;
+  zoneId?: string;
+}
+
+export interface AnalyticsPoint {
+  date: string;
+  orders: number;
+  delivered: number;
+  failed: number;
+  codCollected: number;
+}
+
+export interface AnalyticsStatusSlice {
+  status: ParcelStatus;
+  count: number;
+}
+
+export interface AnalyticsAreaSlice {
+  area: string;
+  orders: number;
+}
+
+export interface AnalyticsPaymentSlice {
+  paymentType: PaymentType;
+  orders: number;
+  amount: number;
+}
+
+export interface MerchantAnalytics {
+  days: number;
+  from: string;
+  to: string;
+  totals: {
+    orders: number;
+    delivered: number;
+    failed: number;
+    prepaid: number;
+    codCollected: number;
+    revenue: number;
+    successRate: number;
+  };
+  daily: AnalyticsPoint[];
+  statusMix: AnalyticsStatusSlice[];
+  topAreas: AnalyticsAreaSlice[];
+  paymentMix: AnalyticsPaymentSlice[];
+}
+
+export interface ExportQuota {
+  limit: number;
+  used: number;
+  remaining: number;
+  windowHours: number;
+  resetsAt: string | null;
+}
+
+export interface ExportReservation extends ExportQuota {
+  id: string;
+  createdAt: string;
 }
 
 export interface DailyReport {

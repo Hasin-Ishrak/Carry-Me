@@ -10,10 +10,12 @@ import {
   Menu,
   ShieldCheck,
   Truck,
+  UserRound,
   X,
 } from 'lucide-react';
 
 import { Brand } from '@/components/brand';
+import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import { Separator } from '@/components/ui/separator';
 import { clearSession, initials, ROLE_LABEL, ROLE_WORKSPACE, roleHome } from '@/lib/auth';
@@ -27,21 +29,26 @@ const NAV_ICON: Record<Role, typeof LayoutDashboard> = {
   RIDER: Truck,
 };
 
-function NavItem({
-  role,
+const PROFILE_PATH = '/profile';
+
+function NavLink({
+  href,
+  label,
+  tag,
+  icon: Icon,
   active,
   onNavigate,
 }: {
-  role: Role;
+  href: string;
+  label: string;
+  tag: string;
+  icon: typeof LayoutDashboard;
   active: boolean;
   onNavigate?: () => void;
 }) {
-  const Icon = NAV_ICON[role];
-  const workspace = ROLE_WORKSPACE[role];
-
   return (
     <Link
-      href={roleHome(role)}
+      href={href}
       onClick={onNavigate}
       aria-current={active ? 'page' : undefined}
       className={cn(
@@ -59,11 +66,70 @@ function NavItem({
         )}
       />
       <Icon className={cn('h-4 w-4 shrink-0', active ? 'text-fog' : 'text-fog/45')} />
-      <span className="flex-1">{workspace.nav}</span>
-      <span className="font-mono text-[8px] uppercase tracking-[0.16em] text-fog/50">
-        {role === 'ADMIN' ? 'INT' : role === 'MERCHANT' ? 'OPS' : 'RUN'}
-      </span>
+      <span className="flex-1">{label}</span>
+      <span className="font-mono text-[8px] uppercase tracking-[0.16em] text-fog/50">{tag}</span>
     </Link>
+  );
+}
+
+function NavItem({
+  role,
+  active,
+  onNavigate,
+}: {
+  role: Role;
+  active: boolean;
+  onNavigate?: () => void;
+}) {
+  const workspace = ROLE_WORKSPACE[role];
+
+  return (
+    <NavLink
+      href={roleHome(role)}
+      label={workspace.nav}
+      tag={role === 'ADMIN' ? 'INT' : role === 'MERCHANT' ? 'OPS' : 'RUN'}
+      icon={NAV_ICON[role]}
+      active={active}
+      onNavigate={onNavigate}
+    />
+  );
+}
+
+function ProfileNavItem({
+  active,
+  onNavigate,
+}: {
+  active: boolean;
+  onNavigate?: () => void;
+}) {
+  return (
+    <NavLink
+      href={PROFILE_PATH}
+      label="Profile"
+      tag="ID"
+      icon={UserRound}
+      active={active}
+      onNavigate={onNavigate}
+    />
+  );
+}
+
+function SessionAvatar({
+  user,
+  className,
+  fallbackClassName,
+}: {
+  user: AuthUser;
+  className?: string;
+  fallbackClassName?: string;
+}) {
+  return (
+    <Avatar className={cn('h-8 w-8 rounded-sm', className)}>
+      {user.avatarUrl ? <AvatarImage src={user.avatarUrl} alt="" /> : null}
+      <AvatarFallback className={cn('font-mono text-[10px] font-medium', fallbackClassName)}>
+        {initials(user.name)}
+      </AvatarFallback>
+    </Avatar>
   );
 }
 
@@ -99,7 +165,14 @@ function SidebarBody({
 
       <nav aria-label="Primary" className="mt-6 px-3">
         <p className="eyebrow-light mb-2 px-3">Navigation</p>
-        <NavItem role={user.role} active={pathname.startsWith(roleHome(user.role))} onNavigate={onNavigate} />
+        <div className="space-y-1">
+          <NavItem
+            role={user.role}
+            active={pathname.startsWith(roleHome(user.role))}
+            onNavigate={onNavigate}
+          />
+          <ProfileNavItem active={pathname.startsWith(PROFILE_PATH)} onNavigate={onNavigate} />
+        </div>
       </nav>
 
       <div className="mt-auto p-4">
@@ -112,9 +185,11 @@ function SidebarBody({
             </span>
           </div>
           <div className="mt-3 flex items-center gap-2.5">
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center border border-fog/20 bg-fog/10 font-mono text-[10px] font-medium text-fog">
-              {initials(user.name)}
-            </span>
+            <SessionAvatar
+              user={user}
+              className="border-fog/20 bg-fog/10"
+              fallbackClassName="bg-fog/10 text-fog"
+            />
             <div className="min-w-0">
               <p className="truncate text-[13px] font-medium text-fog">{user.name}</p>
               <p className="truncate font-mono text-[9px] uppercase tracking-[0.1em] text-fog/45">
@@ -146,6 +221,20 @@ export function AppShell({ user, children }: { user: AuthUser; children: ReactNo
   const router = useRouter();
   const pathname = usePathname();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [session, setSession] = useState<AuthUser>(user);
+
+  useEffect(() => {
+    setSession(user);
+  }, [user]);
+
+  useEffect(() => {
+    const onUserUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<AuthUser>).detail;
+      if (detail && typeof detail.id === 'string') setSession(detail);
+    };
+    window.addEventListener('carry-me:user-updated', onUserUpdated);
+    return () => window.removeEventListener('carry-me:user-updated', onUserUpdated);
+  }, []);
 
   useEffect(() => {
     setMenuOpen(false);
@@ -169,7 +258,7 @@ export function AppShell({ user, children }: { user: AuthUser; children: ReactNo
         <div aria-hidden="true" className="pointer-events-none absolute inset-0 bg-ink-grid bg-grid opacity-40" />
         <div aria-hidden="true" className="pointer-events-none absolute -right-16 top-1/4 h-52 w-52 rounded-full bg-route/10 blur-3xl" />
         <div className="relative flex h-full flex-col">
-          <SidebarBody user={user} pathname={pathname} onLogout={logout} />
+          <SidebarBody user={session} pathname={pathname} onLogout={logout} />
         </div>
       </aside>
 
@@ -188,13 +277,13 @@ export function AppShell({ user, children }: { user: AuthUser; children: ReactNo
             </button>
 
             <div className="lg:hidden">
-              <Brand compact href={roleHome(user.role)} />
+              <Brand compact href={roleHome(session.role)} />
             </div>
 
             <div className="hidden min-w-0 lg:block">
-              <p className="eyebrow text-[9px]">{ROLE_LABEL[user.role]} / Desk</p>
+              <p className="eyebrow text-[9px]">{ROLE_LABEL[session.role]} / Desk</p>
               <p className="mt-1 truncate font-display text-[15px] font-semibold leading-none text-ink">
-                {ROLE_WORKSPACE[user.role].title}
+                {ROLE_WORKSPACE[session.role].title}
               </p>
             </div>
 
@@ -205,18 +294,17 @@ export function AppShell({ user, children }: { user: AuthUser; children: ReactNo
               </p>
               <Separator orientation="vertical" className="hidden h-7 sm:block" />
               <div className="flex items-center gap-2">
-                <span
-                  className="flex h-8 w-8 items-center justify-center border border-ink/15 bg-white font-mono text-[10px] font-medium text-ink"
-                  aria-hidden="true"
-                >
-                  {initials(user.name)}
-                </span>
+                <SessionAvatar
+                  user={session}
+                  className="border-ink/15 bg-white"
+                  fallbackClassName="bg-white text-ink"
+                />
                 <div className="hidden sm:block">
                   <p className="max-w-[12rem] truncate text-[12px] font-semibold leading-tight text-ink">
-                    {user.name}
+                    {session.name}
                   </p>
                   <p className="mt-0.5 font-mono text-[8px] uppercase tracking-[0.14em] text-ink-muted">
-                    {ROLE_LABEL[user.role]}
+                    {ROLE_LABEL[session.role]}
                   </p>
                 </div>
               </div>
@@ -238,19 +326,25 @@ export function AppShell({ user, children }: { user: AuthUser; children: ReactNo
               <div className="mb-3 flex items-center justify-between px-3">
                 <p className="eyebrow-light">Navigation</p>
                 <p className="font-mono text-[9px] uppercase tracking-[0.14em] text-fog/40">
-                  {ROLE_LABEL[user.role]}
+                  {ROLE_LABEL[session.role]}
                 </p>
               </div>
-              <NavItem
-                role={user.role}
-                active={pathname.startsWith(roleHome(user.role))}
-                onNavigate={() => setMenuOpen(false)}
-              />
+              <div className="space-y-1">
+                <NavItem
+                  role={session.role}
+                  active={pathname.startsWith(roleHome(session.role))}
+                  onNavigate={() => setMenuOpen(false)}
+                />
+                <ProfileNavItem
+                  active={pathname.startsWith(PROFILE_PATH)}
+                  onNavigate={() => setMenuOpen(false)}
+                />
+              </div>
               <div className="mt-3 flex items-center justify-between border-t border-fog/10 px-3 pt-3">
                 <div className="min-w-0">
-                  <p className="truncate text-[13px] font-medium text-fog">{user.name}</p>
+                  <p className="truncate text-[13px] font-medium text-fog">{session.name}</p>
                   <p className="truncate font-mono text-[9px] uppercase tracking-[0.1em] text-fog/55">
-                    {user.email}
+                    {session.email}
                   </p>
                 </div>
                 <button

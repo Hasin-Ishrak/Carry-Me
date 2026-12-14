@@ -15,6 +15,13 @@
       "when": 1797223052403,
       "tag": "0001_open_prima",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797227423299,
+      "tag": "0002_merchant_portal",
+      "breakpoints": true
     }
   ]
 }

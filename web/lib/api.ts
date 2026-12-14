@@ -4,14 +4,19 @@ import type {
   BulkParcelInput,
   BulkParcelResponse,
   DailyReport,
+  ExportQuota,
+  ExportReservation,
   FailureReasonCode,
   FailedIntakeJob,
   LoginResponse,
+  MerchantAnalytics,
   Parcel,
+  ParcelAttachment,
   ParcelEvent,
   ParcelStatus,
   TrackInfo,
   UpdateParcelInput,
+  UpdateProfileInput,
   User,
   Zone,
 } from './types';
@@ -77,7 +82,8 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   const headers = new Headers(init.headers);
 
   if (init.body !== undefined && !headers.has('Content-Type')) {
-    headers.set('Content-Type', 'application/json');
+    // FormData must keep the browser-generated multipart boundary.
+    if (!(init.body instanceof FormData)) headers.set('Content-Type', 'application/json');
   }
   if (auth) {
     const token = getToken();
@@ -139,6 +145,53 @@ export const api = {
     return request<User[]>('/users');
   },
 
+  me() {
+    return request<User>('/users/me');
+  },
+
+  updateMe(input: UpdateProfileInput) {
+    return request<User>('/users/me', {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    });
+  },
+
+  changePassword(currentPassword: string, newPassword: string) {
+    return request<{ updated: boolean }>('/users/me/password', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword }),
+    });
+  },
+
+  uploadAvatar(file: File) {
+    const body = new FormData();
+    body.append('avatar', file);
+    return request<User>('/users/me/avatar', { method: 'POST', body });
+  },
+
+  listAttachments(parcelId: string) {
+    return request<ParcelAttachment[]>(
+      `/parcels/${encodeURIComponent(parcelId)}/attachments`,
+    );
+  },
+
+  uploadAttachment(parcelId: string, kind: 'INVOICE' | 'NOTE', file: File) {
+    const body = new FormData();
+    body.append('kind', kind);
+    body.append('file', file);
+    return request<ParcelAttachment>(
+      `/parcels/${encodeURIComponent(parcelId)}/attachments`,
+      { method: 'POST', body },
+    );
+  },
+
+  deleteAttachment(parcelId: string, attachmentId: string) {
+    return request<{ removed: boolean }>(
+      `/parcels/${encodeURIComponent(parcelId)}/attachments/${encodeURIComponent(attachmentId)}`,
+      { method: 'DELETE' },
+    );
+  },
+
   listParcels() {
     return request<Parcel[]>('/parcels');
   },
@@ -151,11 +204,26 @@ export const api = {
     return request<ParcelEvent[]>(`/parcels/${encodeURIComponent(id)}/events`);
   },
 
-  createBulkParcels(parcels: BulkParcelInput[]) {
-    return request<BulkParcelResponse>('/parcels/bulk', {
-      method: 'POST',
-      body: JSON.stringify({ parcels }),
-    });
+  createBulkParcels(
+    parcels: BulkParcelInput[],
+    filesByRow?: Map<number, { kind: 'INVOICE' | 'NOTE'; file: File }[]>,
+  ) {
+    const hasFiles = filesByRow && [...filesByRow.values()].some((files) => files.length > 0);
+    if (!hasFiles) {
+      return request<BulkParcelResponse>('/parcels/bulk', {
+        method: 'POST',
+        body: JSON.stringify({ parcels }),
+      });
+    }
+
+    const body = new FormData();
+    body.append('parcels', JSON.stringify(parcels));
+    for (const [index, files] of filesByRow ?? []) {
+      for (const item of files) {
+        body.append(`row-${index}-${item.kind}`, item.file);
+      }
+    }
+    return request<BulkParcelResponse>('/parcels/bulk', { method: 'POST', body });
   },
 
   updateParcel(id: string, input: UpdateParcelInput) {
@@ -202,6 +270,25 @@ export const api = {
 
   listDailyReports() {
     return request<DailyReport[]>('/reports/daily');
+  },
+
+  analytics(days = 30) {
+    return request<MerchantAnalytics>(`/reports/analytics?days=${days}`);
+  },
+
+  exportQuota() {
+    return request<ExportQuota>('/reports/export-quota');
+  },
+
+  reserveExport() {
+    return request<ExportReservation>('/reports/export-quota', { method: 'POST' });
+  },
+
+  releaseExport(id: string) {
+    return request<ExportQuota & { released: boolean }>(
+      `/reports/export-quota/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    );
   },
 
   listFailedIntake() {

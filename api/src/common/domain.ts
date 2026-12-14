@@ -68,6 +68,12 @@ export type ParcelSource = 'rider' | 'merchant' | 'admin' | 'scheduler' | 'syste
 
 export type PaymentType = 'COD' | 'PREPAID';
 
+export const ATTACHMENT_KINDS = ['INVOICE', 'NOTE'] as const;
+export type AttachmentKind = (typeof ATTACHMENT_KINDS)[number];
+
+export const ATTACHMENT_STATUSES = ['QUEUED', 'READY', 'FAILED'] as const;
+export type AttachmentStatus = (typeof ATTACHMENT_STATUSES)[number];
+
 export const FAILURE_REASON_CODES = [
   'RECEIVER_UNAVAILABLE',
   'WRONG_ADDRESS',
@@ -84,3 +90,6 @@ export interface AuthUser {
   role: Role;
   zoneId: string | null;
 }
+
+export const EXPORT_LIMIT_PER_DAY = 3;
+export const EXPORT_WINDOW_HOURS = 24;
