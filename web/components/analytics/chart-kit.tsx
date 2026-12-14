@@ -9,16 +9,16 @@ import { cn } from '@/lib/utils';
 
 /** Shared palette for every analytics chart. Route, signal, delivery and ink only. */
 export const CHART = {
-  route: '#1457FF',
-  routeDark: '#0B3BB5',
-  routeMid: '#5E8BFF',
+  route: '#B83A2E',
+  routeDark: '#8E2A20',
+  routeMid: '#C9745E',
   signal: '#F0642D',
   signalDark: '#B8421A',
   delivery: '#17855B',
   ink: '#0C1B2A',
   inkMuted: '#54687A',
   fogDeep: '#E7EDE9',
-  routeSoft: '#E6ECFF',
+  routeSoft: '#FBEAE7',
   signalSoft: '#FEEDE6',
   deliverySoft: '#E4F4EC',
   grid: 'rgba(12, 27, 42, 0.10)',

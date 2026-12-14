@@ -30,10 +30,10 @@ const PRINT_STYLES = `
   }
   .mono { font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace; }
   .sheet { max-width: 186mm; margin: 0 auto; }
-  .brand-rule { height: 3px; background: #1457ff; margin-bottom: 10px; }
+  .brand-rule { height: 3px; background: #b83a2e; margin-bottom: 10px; }
   .brand-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
   .brand { font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
-    font-size: 9pt; letter-spacing: 0.26em; text-transform: uppercase; color: #1457ff; }
+    font-size: 9pt; letter-spacing: 0.26em; text-transform: uppercase; color: #b83a2e; }
   .doc-no { font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
     font-size: 8pt; letter-spacing: 0.12em; text-transform: uppercase; color: #5b6b7b; }
   h1 { margin: 6px 0 0; font-size: 20pt; line-height: 1.1; letter-spacing: -0.01em; color: #0c1b2a; }
@@ -68,7 +68,7 @@ const PRINT_STYLES = `
     font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace; font-size: 8pt; }
   .date { font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace; font-size: 8.5pt; }
   tfoot td { border-top: 1.5px solid #0c1b2a; border-bottom: none; font-weight: 700; padding: 7px 6px; }
-  .note { margin-top: 14px; padding: 9px 10px; border-left: 3px solid #1457ff; background: #f4f7f5;
+  .note { margin-top: 14px; padding: 9px 10px; border-left: 3px solid #b83a2e; background: #f4f7f5;
     font-size: 8.5pt; color: #33485c; }
   .note strong { color: #0c1b2a; }
   .foot { margin-top: 10px; display: flex; justify-content: space-between; gap: 12px;

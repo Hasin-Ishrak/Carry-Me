@@ -398,7 +398,7 @@ export function AddParcelsForm({
                     style={{
                       background:
                         index % 3 === 0
-                          ? '#1457FF'
+                          ? '#B83A2E'
                           : index % 3 === 1
                             ? '#F0642D'
                             : '#17855B',

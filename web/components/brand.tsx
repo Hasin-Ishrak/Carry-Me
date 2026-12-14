@@ -28,7 +28,7 @@ function BrandMark({ variant }: { variant: 'ink' | 'light' }) {
           strokeDasharray="3 3"
           strokeLinecap="round"
         />
-        <circle cx="5" cy="27" r="2.2" fill="#1457FF" />
+        <circle cx="5" cy="27" r="2.2" fill="#B83A2E" />
         <circle cx="18" cy="11" r="2.2" fill="#F4F7F5" />
         <circle cx="31" cy="20" r="2.6" fill="#F0642D" />
       </svg>

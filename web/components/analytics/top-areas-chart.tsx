@@ -66,7 +66,7 @@ export function TopAreasChart({
             />
             <Tooltip
               {...CHART_TOOLTIP}
-              cursor={{ fill: 'rgba(20, 87, 255, 0.06)' }}
+              cursor={{ fill: 'rgba(184, 58, 46, 0.06)' }}
               formatter={(value) => [formatCount(value), 'Parcels']}
             />
             <Bar

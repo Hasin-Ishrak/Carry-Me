@@ -10,7 +10,7 @@
     --card-foreground: 210 56% 11%;
     --popover: 0 0% 100%;
     --popover-foreground: 210 56% 11%;
-    --primary: 223 100% 54%;
+    --primary: 5 60% 45%;
     --primary-foreground: 0 0% 100%;
     --secondary: 210 56% 11%;
     --secondary-foreground: 0 0% 100%;
@@ -22,7 +22,7 @@
     --destructive-foreground: 0 0% 100%;
     --border: 210 18% 86%;
     --input: 210 18% 80%;
-    --ring: 223 100% 54%;
+    --ring: 5 60% 45%;
     --radius: 0.3rem;
   }
 
@@ -38,7 +38,7 @@
   body {
     @apply bg-fog font-sans text-ink antialiased;
     background-image:
-      radial-gradient(circle at 12% -10%, rgba(20, 87, 255, 0.055), transparent 38%),
+      radial-gradient(circle at 12% -10%, rgba(184, 58, 46, 0.055), transparent 38%),
       linear-gradient(to right, rgba(12, 27, 42, 0.026) 1px, transparent 1px),
       linear-gradient(to bottom, rgba(12, 27, 42, 0.026) 1px, transparent 1px);
     background-size: auto, 88px 88px, 88px 88px;
@@ -46,12 +46,12 @@
   }
 
   ::selection {
-    background: rgba(20, 87, 255, 0.2);
+    background: rgba(184, 58, 46, 0.2);
     color: #0c1b2a;
   }
 
   :focus-visible {
-    outline: 2px solid #1457ff;
+    outline: 2px solid #b83a2e;
     outline-offset: 2px;
   }
 

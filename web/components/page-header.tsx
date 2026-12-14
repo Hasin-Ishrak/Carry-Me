@@ -25,7 +25,7 @@ function HeaderRoute() {
         strokeWidth="1"
         strokeDasharray="3 5"
       />
-      <circle cx="4" cy="72" r="3" fill="#1457FF" opacity="0.55" />
+      <circle cx="4" cy="72" r="3" fill="#B83A2E" opacity="0.55" />
       <circle cx="104" cy="22" r="3" fill="currentColor" />
       <circle cx="192" cy="68" r="3" fill="#F0642D" opacity="0.7" />
     </svg>

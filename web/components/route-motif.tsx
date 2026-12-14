@@ -20,8 +20,8 @@ export function RouteMotif({ className }: { className?: string }) {
           <circle cx="1" cy="1" r="1" fill="#F4F7F5" opacity="0.13" />
         </pattern>
         <linearGradient id="route-fade" x1="0" y1="0" x2="1" y2="0">
-          <stop offset="0" stopColor="#1457FF" stopOpacity="0.15" />
-          <stop offset="0.35" stopColor="#1457FF" />
+          <stop offset="0" stopColor="#B83A2E" stopOpacity="0.15" />
+          <stop offset="0.35" stopColor="#B83A2E" />
           <stop offset="1" stopColor="#F0642D" />
         </linearGradient>
       </defs>
@@ -44,8 +44,8 @@ export function RouteMotif({ className }: { className?: string }) {
       />
 
       <g>
-        <circle cx="58" cy="276" r="5" fill="#1457FF" />
-        <circle cx="58" cy="276" r="12" stroke="#1457FF" strokeOpacity="0.3" />
+        <circle cx="58" cy="276" r="5" fill="#B83A2E" />
+        <circle cx="58" cy="276" r="12" stroke="#B83A2E" strokeOpacity="0.3" />
         <text
           x="58"
           y="304"
@@ -93,7 +93,7 @@ export function RouteMotif({ className }: { className?: string }) {
       {!reduced && (
         <g>
           <rect x="-13" y="-13" width="26" height="26" rx="1" fill="#F4F7F5" />
-          <path d="M -13 -3 H 13" stroke="#1457FF" strokeWidth="3" />
+          <path d="M -13 -3 H 13" stroke="#B83A2E" strokeWidth="3" />
           <path d="M -7 5 H 7" stroke="#0C1B2A" strokeOpacity="0.5" strokeWidth="1" />
           <path d="M -7 9 H 3" stroke="#0C1B2A" strokeOpacity="0.5" strokeWidth="1" />
           <animateMotion dur="9s" repeatCount="indefinite" path={ROUTE} rotate="0" />

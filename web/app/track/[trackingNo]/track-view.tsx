@@ -9,6 +9,7 @@ import { ErrorState } from '@/components/error-state';
 import { OrderTimeline } from '@/components/order-timeline';
 import { ParcelJourney } from '@/components/parcel-journey';
 import { SectionHeading } from '@/components/section-heading';
+import { TrackingShare } from '@/components/share/tracking-share';
 import { StatusBadge } from '@/components/status-badge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -272,7 +273,7 @@ export function TrackView({ trackingNo }: { trackingNo: string }) {
             strokeWidth="1"
             strokeDasharray="3 5"
           />
-          <circle cx="4" cy="54" r="3" fill="#1457FF" opacity="0.55" />
+          <circle cx="4" cy="54" r="3" fill="#B83A2E" opacity="0.55" />
           <circle cx="232" cy="38" r="3" fill="#F0642D" opacity="0.7" />
         </svg>
         <p className="eyebrow">Public tracking / Waybill</p>
@@ -317,6 +318,20 @@ export function TrackView({ trackingNo }: { trackingNo: string }) {
           message={resource.error}
           onRetry={() => void resource.reload()}
         />
+      )}
+
+      {data.trackingNo && (
+        <section aria-labelledby="share-heading">
+          <SectionHeading
+            id="share-heading"
+            eyebrow="Share"
+            title="Share this waybill"
+            description="Scan the QR code or copy the public link. No login needed."
+          />
+          <div className="mt-4">
+            <TrackingShare trackingNo={data.trackingNo} compact />
+          </div>
+        </section>
       )}
 
       <ParcelJourney status={data.status} trackingNo={data.trackingNo} />

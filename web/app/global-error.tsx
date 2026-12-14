@@ -32,7 +32,7 @@ export default function GlobalError({
           <button
             type="button"
             onClick={reset}
-            style={{ marginTop: '16px', background: '#1457FF', color: '#fff', border: 0, padding: '10px 16px', fontWeight: 600, cursor: 'pointer' }}
+            style={{ marginTop: '16px', background: '#B83A2E', color: '#fff', border: 0, padding: '10px 16px', fontWeight: 600, cursor: 'pointer' }}
           >
             Try again
           </button>
