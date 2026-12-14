@@ -2,6 +2,14 @@
   "version": "2.0.0",
   "tasks": [
     {
+      "label": "Start everything (pnpm dev)",
+      "type": "shell",
+      "command": "pnpm dev",
+      "options": { "cwd": "${workspaceFolder}" },
+      "presentation": { "reveal": "always", "panel": "dedicated" },
+      "problemMatcher": []
+    },
+    {
       "label": "Start backend (Docker)",
       "type": "shell",
       "command": "docker compose up -d",
@@ -49,7 +57,7 @@
     {
       "label": "Database: seed",
       "type": "shell",
-      "command": "docker compose exec api pnpm db:seed",
+      "command": "pnpm db:seed",
       "options": { "cwd": "${workspaceFolder}" },
       "problemMatcher": []
     },
