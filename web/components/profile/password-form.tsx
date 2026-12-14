@@ -11,7 +11,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { api, errorMessage } from '@/lib/api';
 
-const MIN_LENGTH = 8;
+const MIN_LENGTH = 4;
 
 export function PasswordForm() {
   const [currentPassword, setCurrentPassword] = useState('');
