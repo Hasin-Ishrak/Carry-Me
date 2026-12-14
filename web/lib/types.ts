@@ -3,6 +3,7 @@ export type Role = 'ADMIN' | 'MERCHANT' | 'RIDER';
 export type ParcelStatus =
   | 'PENDING'
   | 'APPROVED'
+  | 'ASSIGNED'
   | 'PICKED_UP'
   | 'OUT_FOR_DELIVERY'
   | 'DELIVERED'
@@ -194,6 +195,23 @@ export interface ExportQuota {
 
 export interface ExportReservation extends ExportQuota {
   id: string;
+  createdAt: string;
+}
+
+export type AssignmentDeclineReason =
+  | 'TOO_MANY_PARCELS'
+  | 'OUTSIDE_ROUTE'
+  | 'OFF_DUTY'
+  | 'OTHER';
+
+export interface RiderDeclineNotice {
+  id: string;
+  parcelId: string;
+  trackingNo: string;
+  riderId: string | null;
+  riderName: string;
+  reason: string;
+  note: string | null;
   createdAt: string;
 }
 

@@ -14,8 +14,10 @@ import {
 import { BadRequestException } from '@nestjs/common';
 
 import {
+  ASSIGNMENT_DECLINE_REASONS,
   FAILURE_REASON_CODES,
   RIDER_REQUESTABLE_STATUSES,
+  type AssignmentDeclineReason,
   type FailureReason,
   type ParcelStatus,
   type PaymentType,
@@ -146,6 +148,17 @@ export class UpdateReceiverDto {
   @IsInt()
   @Min(0)
   codAmount?: number;
+}
+
+export class DeclineAssignmentDto {
+  @IsIn(ASSIGNMENT_DECLINE_REASONS as unknown as string[])
+  reason!: AssignmentDeclineReason;
+
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(240)
+  note?: string;
 }
 
 export class AssignParcelDto {

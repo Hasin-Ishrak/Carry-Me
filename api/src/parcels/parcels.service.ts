@@ -7,10 +7,10 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { randomInt } from 'node:crypto';
-import { and, asc, desc, eq, inArray, notInArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 
 import {
-  FINAL_STATUSES,
+  type AssignmentDeclineReason,
   type AuthUser,
   type FailureReason,
   type ParcelStatus,
@@ -24,10 +24,18 @@ import { parcelEvents, parcels, users, zones, type Parcel } from '../db/schema';
 import { can, scopeFor, type RiderCandidate } from '../policy/parcel-policy';
 import { QueuesService } from '../queues/queues.service';
 import { envNumber, type IntakeJobData } from '../queues/queue.constants';
+import { AdminNotificationsService } from '../redis/admin-notifications.service';
 import { ParcelStatusService } from './parcel-status.service';
 import type { BulkParcelRowDto } from './dto/parcels.dto';
 
 const TRACKING_ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+const DECLINE_REASON_LABELS: Record<AssignmentDeclineReason, string> = {
+  TOO_MANY_PARCELS: 'Too many parcels',
+  OUTSIDE_ROUTE: 'Outside my route',
+  OFF_DUTY: 'Going off duty',
+  OTHER: 'Other',
+};
 
 function randomTrackingChars(length = 5): string {
   let result = '';
@@ -45,6 +53,7 @@ export class ParcelsService {
     private readonly statusService: ParcelStatusService,
     private readonly queues: QueuesService,
     private readonly attachments: AttachmentsService,
+    private readonly adminNotifications: AdminNotificationsService,
   ) {}
 
   async createBulk(
@@ -270,7 +279,7 @@ export class ParcelsService {
     const parcel = await this.findReadable(user, id);
 
     const [rider] = await db
-      .select({ id: users.id, role: users.role, zoneId: users.zoneId })
+      .select({ id: users.id, name: users.name, role: users.role, zoneId: users.zoneId })
       .from(users)
       .where(eq(users.id, riderId))
       .limit(1);
@@ -287,21 +296,120 @@ export class ParcelsService {
     };
     if (!can(user, { kind: 'assign', rider: candidate }, parcel)) {
       throw new ForbiddenException(
-        'Riders can only be assigned to non-final parcels in their own zone',
+        'Riders can only be assigned to approved parcels in their own zone',
       );
     }
 
-    const [updated] = await db
-      .update(parcels)
-      .set({ riderId: rider.id, updatedAt: new Date() })
-      .where(
-        and(
-          eq(parcels.id, id),
-          notInArray(parcels.status, [...FINAL_STATUSES]),
-        ),
-      )
-      .returning();
-    if (!updated) throw new ConflictException('Parcel is already final');
+    let updated: Parcel | null = null;
+
+    if (parcel.status === 'APPROVED') {
+      updated = await this.statusService.changeStatus(id, 'ASSIGNED', {
+        source: 'admin',
+        actorId: user.id,
+        note: `Assignment offered to ${rider.name}`,
+        expectedStatus: 'APPROVED',
+        riderId: rider.id,
+      });
+    } else if (parcel.status === 'ASSIGNED') {
+      const [row] = await db
+        .update(parcels)
+        .set({ riderId: rider.id, updatedAt: new Date() })
+        .where(and(eq(parcels.id, id), eq(parcels.status, 'ASSIGNED')))
+        .returning();
+      if (row) {
+        await db.insert(parcelEvents).values({
+          parcelId: id,
+          status: 'ASSIGNED',
+          actorId: user.id,
+          note: 'Assignment re-offered to another rider',
+        });
+      }
+      updated = row ?? null;
+    }
+
+    if (!updated) throw new ConflictException('Parcel is no longer awaiting a rider');
+
+    await this.queues.scheduleRiderResponse(updated.id);
+
+    logEvent(this.logger, 'Assignments', 'offer.sent', 'RIDER_OFFER_SENT', {
+      parcelId: updated.id,
+      trackingNo: updated.trackingNo,
+      riderId: rider.id,
+      reassigned: parcel.status === 'ASSIGNED',
+    });
+
+    return updated;
+  }
+
+  async acceptAssignment(user: AuthUser, id: string) {
+    const parcel = await this.findReadable(user, id);
+    if (user.role !== 'RIDER' || parcel.riderId !== user.id) {
+      throw new ForbiddenException('Only the offered rider can accept this assignment');
+    }
+    if (parcel.status !== 'ASSIGNED') {
+      throw new ConflictException('This assignment is no longer waiting for a response');
+    }
+
+    const updated = await this.statusService.changeStatus(id, 'PICKED_UP', {
+      source: 'rider',
+      actorId: user.id,
+      note: 'Rider accepted the assignment',
+      expectedStatus: 'ASSIGNED',
+    });
+    if (!updated) throw new ConflictException('This assignment already changed');
+
+    await this.queues.cancelRiderResponse(id);
+    logEvent(this.logger, 'Assignments', 'offer.accepted', 'RIDER_OFFER_ACCEPTED', {
+      parcelId: id,
+      trackingNo: parcel.trackingNo,
+      riderId: user.id,
+    });
+    return updated;
+  }
+
+  async declineAssignment(
+    user: AuthUser,
+    id: string,
+    reason: AssignmentDeclineReason,
+    note?: string,
+  ) {
+    const parcel = await this.findReadable(user, id);
+    if (user.role !== 'RIDER' || parcel.riderId !== user.id) {
+      throw new ForbiddenException('Only the offered rider can decline this assignment');
+    }
+    if (parcel.status !== 'ASSIGNED') {
+      throw new ConflictException('This assignment is no longer waiting for a response');
+    }
+
+    const reasonLabel = DECLINE_REASON_LABELS[reason] ?? 'Other';
+    const updated = await this.statusService.changeStatus(id, 'APPROVED', {
+      source: 'rider',
+      actorId: user.id,
+      note: `Rider declined: ${reasonLabel}${note?.trim() ? ` — ${note.trim()}` : ''}`,
+      expectedStatus: 'ASSIGNED',
+      riderId: null,
+    });
+    if (!updated) throw new ConflictException('This assignment already changed');
+
+    await this.queues.cancelRiderResponse(id);
+    await this.adminNotifications.addRiderDecline({
+      id: `${id}:${Date.now()}`,
+      parcelId: id,
+      trackingNo: parcel.trackingNo,
+      riderId: user.id,
+      riderName: user.name,
+      reason: reasonLabel,
+      note: note?.trim() || null,
+      createdAt: new Date().toISOString(),
+    });
+
+    logEvent(this.logger, 'Assignments', 'offer.declined', 'RIDER_OFFER_DECLINED', {
+      parcelId: id,
+      trackingNo: parcel.trackingNo,
+      riderId: user.id,
+      reason: reasonLabel,
+    });
+
     return updated;
   }
 

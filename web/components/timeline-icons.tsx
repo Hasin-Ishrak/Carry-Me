@@ -5,6 +5,7 @@ import type { ParcelStatus } from '@/lib/types';
 export type MainStage =
   | 'PENDING'
   | 'APPROVED'
+  | 'ASSIGNED'
   | 'PICKED_UP'
   | 'OUT_FOR_DELIVERY'
   | 'DELIVERED';
@@ -32,7 +33,7 @@ export const ICON_TONE: Record<'active' | 'delivered' | 'exception' | 'completed
     boxShade: '#D9B77F',
     tape: '#F6E7CE',
     ink: '#0C1B2A',
-    accent: '#1457FF',
+    accent: '#B83A2E',
     panel: '#F4F7F5',
   },
   delivered: {
@@ -312,6 +313,7 @@ function DeliveredIcon({ tone }: { tone: IconTone }) {
 const STAGE_ICON: Record<MainStage, (props: { tone: IconTone }) => ReactElement> = {
   PENDING: PendingIcon,
   APPROVED: ApprovedIcon,
+  ASSIGNED: ApprovedIcon,
   PICKED_UP: PickedUpIcon,
   OUT_FOR_DELIVERY: OutForDeliveryIcon,
   DELIVERED: DeliveredIcon,
@@ -341,6 +343,7 @@ export function isMainStage(status: ParcelStatus): status is MainStage {
   return (
     status === 'PENDING' ||
     status === 'APPROVED' ||
+    status === 'ASSIGNED' ||
     status === 'PICKED_UP' ||
     status === 'OUT_FOR_DELIVERY' ||
     status === 'DELIVERED'

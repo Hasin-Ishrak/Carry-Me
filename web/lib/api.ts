@@ -1,5 +1,6 @@
 import { clearSession, getToken } from './auth';
 import type {
+  AssignmentDeclineReason,
   AuthUser,
   BulkParcelInput,
   BulkParcelResponse,
@@ -14,6 +15,7 @@ import type {
   ParcelAttachment,
   ParcelEvent,
   ParcelStatus,
+  RiderDeclineNotice,
   TrackInfo,
   UpdateParcelInput,
   UpdateProfileInput,
@@ -249,6 +251,29 @@ export const api = {
     return request<unknown>(`/parcels/${encodeURIComponent(id)}/assign`, {
       method: 'POST',
       body: JSON.stringify({ riderId }),
+    });
+  },
+
+  acceptParcel(id: string) {
+    return request<Parcel>(`/parcels/${encodeURIComponent(id)}/accept`, {
+      method: 'POST',
+    });
+  },
+
+  declineParcel(id: string, reason: AssignmentDeclineReason, note?: string) {
+    return request<Parcel>(`/parcels/${encodeURIComponent(id)}/decline`, {
+      method: 'POST',
+      body: JSON.stringify({ reason, ...(note?.trim() ? { note: note.trim() } : {}) }),
+    });
+  },
+
+  listRiderDeclines() {
+    return request<RiderDeclineNotice[]>('/admin/rider-declines');
+  },
+
+  clearRiderDeclines() {
+    return request<{ cleared: boolean }>('/admin/rider-declines', {
+      method: 'DELETE',
     });
   },
 

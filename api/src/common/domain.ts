@@ -4,6 +4,7 @@ export type Role = (typeof ROLES)[number];
 export const PARCEL_STATUSES = [
   'PENDING',
   'APPROVED',
+  'ASSIGNED',
   'PICKED_UP',
   'OUT_FOR_DELIVERY',
   'DELIVERED',
@@ -21,7 +22,8 @@ export const FINAL_STATUSES: readonly ParcelStatus[] = [
 
 export const TRANSITIONS: Record<ParcelStatus, readonly ParcelStatus[]> = {
   PENDING: ['APPROVED', 'CANCELLED'],
-  APPROVED: ['PICKED_UP', 'CANCELLED'],
+  APPROVED: ['ASSIGNED', 'CANCELLED'],
+  ASSIGNED: ['PICKED_UP', 'APPROVED', 'CANCELLED'],
   PICKED_UP: ['OUT_FOR_DELIVERY'],
   OUT_FOR_DELIVERY: ['DELIVERED', 'FAILED'],
   FAILED: ['OUT_FOR_DELIVERY', 'RETURNED'],
@@ -30,9 +32,8 @@ export const TRANSITIONS: Record<ParcelStatus, readonly ParcelStatus[]> = {
   CANCELLED: [],
 };
 
-/** Statuses a rider may request. RETURNED and CANCELLED are never rider actions. */
+/** Statuses a rider may request. PICKED_UP comes from accepting an assignment. */
 export const RIDER_REQUESTABLE_STATUSES: readonly ParcelStatus[] = [
-  'PICKED_UP',
   'OUT_FOR_DELIVERY',
   'DELIVERED',
   'FAILED',
@@ -41,7 +42,8 @@ export const RIDER_REQUESTABLE_STATUSES: readonly ParcelStatus[] = [
 /** Rider-visible transitions. FAILED deliberately has no rider path back out. */
 const RIDER_TRANSITIONS: Record<ParcelStatus, readonly ParcelStatus[]> = {
   PENDING: [],
-  APPROVED: ['PICKED_UP'],
+  APPROVED: [],
+  ASSIGNED: [],
   PICKED_UP: ['OUT_FOR_DELIVERY'],
   OUT_FOR_DELIVERY: ['DELIVERED', 'FAILED'],
   FAILED: [],
@@ -49,6 +51,14 @@ const RIDER_TRANSITIONS: Record<ParcelStatus, readonly ParcelStatus[]> = {
   RETURNED: [],
   CANCELLED: [],
 };
+
+export const ASSIGNMENT_DECLINE_REASONS = [
+  'TOO_MANY_PARCELS',
+  'OUTSIDE_ROUTE',
+  'OFF_DUTY',
+  'OTHER',
+] as const;
+export type AssignmentDeclineReason = (typeof ASSIGNMENT_DECLINE_REASONS)[number];
 
 export function isFinalStatus(status: ParcelStatus): boolean {
   return FINAL_STATUSES.includes(status);

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, Loader2 } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
@@ -12,8 +12,25 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { api, errorMessage } from '@/lib/api';
-import { isTerminal, parcelTrackingNo } from '@/lib/status';
+import { isTerminal, parcelTrackingNo, statusMeta } from '@/lib/status';
 import type { Parcel, User } from '@/lib/types';
+
+/** `api.assignParcel` returns `unknown`; trust only a parcel-shaped payload. */
+function asAssignedParcel(value: unknown, fallback: Parcel, rider: User): Parcel {
+  if (value && typeof value === 'object') {
+    const candidate = value as Partial<Parcel>;
+    if (typeof candidate.id === 'string' && typeof candidate.status === 'string') {
+      return candidate as Parcel;
+    }
+  }
+
+  return {
+    ...fallback,
+    status: 'ASSIGNED',
+    riderId: rider.id,
+    rider: { id: rider.id, name: rider.name, email: rider.email },
+  };
+}
 
 export function AssignRider({
   parcel,
@@ -32,6 +49,14 @@ export function AssignRider({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [justAssigned, setJustAssigned] = useState(false);
+  const confirmTimer = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (confirmTimer.current !== null) window.clearTimeout(confirmTimer.current);
+    },
+    [],
+  );
 
   const parcelZoneId = parcel.zoneId ?? parcel.zone?.id ?? null;
   const zoneRiders = riders.filter(
@@ -40,14 +65,23 @@ export function AssignRider({
   const currentRider =
     riders.find((rider) => rider.id === parcel.riderId) ?? parcel.rider ?? null;
 
-  if (isTerminal(parcel.status)) {
+  const waitingForRider = parcel.status === 'ASSIGNED';
+  const canAssign = parcel.status === 'APPROVED' || waitingForRider;
+  const riderName = currentRider?.name ?? 'Unassigned';
+
+  // PENDING needs an approval first; accepted or closed parcels are locked.
+  if (!canAssign) {
+    const lockedLabel = isTerminal(parcel.status)
+      ? 'Assignment locked'
+      : parcel.status === 'PENDING'
+        ? 'Approve first'
+        : statusMeta(parcel.status).label;
+
     return (
       <div className="text-left">
-        <p className="text-[12px] font-medium text-ink">
-          {currentRider?.name ?? 'Unassigned'}
-        </p>
+        <p className="text-[12px] font-medium text-ink">{riderName}</p>
         <p className="mt-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-ink-muted">
-          Assignment locked
+          {lockedLabel}
         </p>
       </div>
     );
@@ -73,7 +107,7 @@ export function AssignRider({
     return (
       <div className="text-left">
         <p className="text-[12px] font-medium text-ink">
-          {currentRider?.name ?? 'Unassigned'}
+          {waitingForRider ? `Waiting for rider: ${riderName}` : riderName}
         </p>
         <p className="mt-0.5 max-w-[170px] text-[10px] leading-snug text-ink-muted">
           No riders rostered in this zone.
@@ -90,11 +124,12 @@ export function AssignRider({
     setBusy(true);
     setError(null);
     try {
-      await api.assignParcel(parcel.id, rider.id);
-      onAssigned(parcel, rider);
+      const result = await api.assignParcel(parcel.id, rider.id);
+      onAssigned(asAssignedParcel(result, parcel, rider), rider);
       setSelected('');
       setJustAssigned(true);
-      window.setTimeout(() => setJustAssigned(false), 2400);
+      if (confirmTimer.current !== null) window.clearTimeout(confirmTimer.current);
+      confirmTimer.current = window.setTimeout(() => setJustAssigned(false), 2400);
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -106,12 +141,16 @@ export function AssignRider({
     <div className="w-full max-w-[240px] text-left">
       <div className="flex items-center justify-between gap-2">
         <p className="truncate text-[11px] font-medium text-ink">
-          {currentRider?.name ?? 'Unassigned'}
+          {waitingForRider
+            ? `Waiting for rider: ${riderName}`
+            : currentRider
+              ? currentRider.name
+              : 'Choose rider'}
         </p>
         {justAssigned && (
           <span className="inline-flex items-center gap-1 font-mono text-[8px] uppercase tracking-[0.08em] text-delivery-dark">
             <Check className="h-3 w-3" />
-            Set
+            Offer sent
           </span>
         )}
       </div>
@@ -121,7 +160,7 @@ export function AssignRider({
             className="h-8 min-w-0 flex-1 px-2 text-[11px]"
             aria-label={`Assign a rider to waybill ${parcelTrackingNo(parcel)}`}
           >
-            <SelectValue placeholder={currentRider ? 'Reassign' : 'Choose rider'} />
+            <SelectValue placeholder={waitingForRider ? 'Choose new rider' : 'Choose rider'} />
           </SelectTrigger>
           <SelectContent>
             {zoneRiders.map((rider) => (
@@ -139,9 +178,14 @@ export function AssignRider({
           disabled={!selected || busy}
           aria-label={`Confirm rider assignment for ${parcelTrackingNo(parcel)}`}
         >
-          {busy ? <Loader2 className="animate-spin" /> : 'Assign'}
+          {busy ? <Loader2 className="animate-spin" /> : waitingForRider ? 'Reassign' : 'Assign'}
         </Button>
       </div>
+      {waitingForRider && (
+        <p className="mt-1 font-mono text-[8px] uppercase tracking-[0.08em] text-ink-muted">
+          Offer times out after 15 min
+        </p>
+      )}
       {error && (
         <p className="mt-1.5 text-[10px] leading-snug text-destructive" aria-live="polite">
           {error}

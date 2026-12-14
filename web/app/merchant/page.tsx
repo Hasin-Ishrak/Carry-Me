@@ -68,14 +68,16 @@ function MerchantWorkspace() {
 
   const stats = useMemo(() => {
     const awaiting = parcels.data.filter((parcel) => parcel.status === 'PENDING').length;
-    const ready = parcels.data.filter((parcel) => parcel.status === 'APPROVED').length;
-    const moving = parcels.data.filter(
-      (parcel) => parcel.status === 'PICKED_UP' || parcel.status === 'OUT_FOR_DELIVERY',
+    const awaitingRider = parcels.data.filter(
+      (parcel) => parcel.status === 'APPROVED' || parcel.status === 'ASSIGNED',
     ).length;
+    const ready = parcels.data.filter((parcel) => parcel.status === 'PICKED_UP').length;
+    const moving = parcels.data.filter((parcel) => parcel.status === 'OUT_FOR_DELIVERY').length;
     const delivered = parcels.data.filter((parcel) => parcel.status === 'DELIVERED').length;
     return [
       { label: 'In manifest', value: parcels.data.length, tone: 'default' as const },
       { label: 'Awaiting approval', value: awaiting, tone: 'muted' as const },
+      { label: 'Rider assignment', value: awaitingRider, tone: 'route' as const },
       { label: 'Ready for pickup', value: ready, tone: 'route' as const },
       { label: 'On the road', value: moving, tone: 'route' as const },
       { label: 'Delivered', value: delivered, tone: 'delivery' as const },

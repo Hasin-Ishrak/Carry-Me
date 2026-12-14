@@ -10,6 +10,7 @@ import {
   JOB_AUTO_CANCEL,
   JOB_INTAKE,
   JOB_RETRY_DELIVERY,
+  JOB_RIDER_RESPONSE,
   QUEUE_ATTACHMENT,
   QUEUE_INTAKE,
   QUEUE_SCHEDULE,
@@ -18,6 +19,7 @@ import {
   envNumber,
   intakeJobId,
   retryDeliveryJobId,
+  riderResponseJobId,
   type AttachmentJobData,
   type IntakeJobData,
   type ScheduleJobData,
@@ -158,6 +160,43 @@ export class QueuesService implements OnModuleDestroy {
       delayMs: delay,
       releaseAt: releaseAt.toISOString(),
     });
+  }
+
+  /** Rider offer expires unless accepted or declined first. */
+  async scheduleRiderResponse(parcelId: string): Promise<void> {
+    const minutes = envNumber('RIDER_RESPONSE_MINUTES', 15);
+    const delay = minutes * 60 * 1000;
+    await this.scheduleQueue.remove(riderResponseJobId(parcelId));
+    await this.scheduleQueue.add(
+      JOB_RIDER_RESPONSE,
+      { parcelId },
+      {
+        jobId: riderResponseJobId(parcelId),
+        delay,
+        removeOnComplete: true,
+        removeOnFail: true,
+      },
+    );
+    logEvent(this.logger, 'Queue', 'rider.response.scheduled', 'QUEUE_RIDER_RESPONSE_ADDED', {
+      queue: QUEUE_SCHEDULE,
+      job: JOB_RIDER_RESPONSE,
+      parcelId,
+      delayMs: delay,
+    });
+  }
+
+  async cancelRiderResponse(parcelId: string): Promise<void> {
+    try {
+      await this.scheduleQueue.remove(riderResponseJobId(parcelId));
+      logEvent(this.logger, 'Queue', 'rider.response.cancelled', 'QUEUE_RIDER_RESPONSE_CANCELLED', {
+        parcelId,
+      });
+    } catch (error) {
+      logEvent(this.logger, 'Queue', 'rider.response.cancel.failed', 'QUEUE_RIDER_RESPONSE_CANCEL_FAILED', {
+        parcelId,
+        reason: reasonOf(error),
+      });
+    }
   }
 
   async getFailedIntakeJobs() {

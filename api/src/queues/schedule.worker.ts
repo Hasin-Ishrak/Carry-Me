@@ -1,13 +1,18 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { Worker } from 'bullmq';
+import { eq } from 'drizzle-orm';
 import type Redis from 'ioredis';
 
 import { logErrorEvent, logEvent, logWarnEvent, reasonOf } from '../common/log';
+import { db } from '../db/client';
+import { parcels, users } from '../db/schema';
 import { ParcelStatusService } from '../parcels/parcel-status.service';
+import { AdminNotificationsService } from '../redis/admin-notifications.service';
 import { RedisService } from '../redis/redis.service';
 import {
   JOB_AUTO_CANCEL,
   JOB_RETRY_DELIVERY,
+  JOB_RIDER_RESPONSE,
   QUEUE_SCHEDULE,
   type ScheduleJobData,
 } from './queue.constants';
@@ -21,6 +26,7 @@ export class ScheduleWorker implements OnModuleDestroy {
   constructor(
     statusService: ParcelStatusService,
     redis: RedisService,
+    private readonly notifications: AdminNotificationsService,
   ) {
     this.connection = redis.createBullConnection();
 
@@ -42,13 +48,13 @@ export class ScheduleWorker implements OnModuleDestroy {
             source: 'scheduler',
             actorId: null,
             note: 'Auto-cancelled after pickup timeout',
-            expectedStatuses: ['PENDING', 'APPROVED'],
+            expectedStatuses: ['PENDING', 'APPROVED', 'ASSIGNED'],
           });
           if (!changed) {
             logWarnEvent(this.logger, 'Queue', 'scheduler.skipped', 'QUEUE_SCHEDULE_SKIPPED', {
               job: JOB_AUTO_CANCEL,
               parcelId,
-              reason: 'parcel no longer PENDING or APPROVED',
+              reason: 'parcel already moved on',
             });
           }
           return;
@@ -72,6 +78,71 @@ export class ScheduleWorker implements OnModuleDestroy {
               reason: 'parcel no longer FAILED',
             });
           }
+          return;
+        }
+
+        if (job.name === JOB_RIDER_RESPONSE) {
+          const [parcel] = await db
+            .select({
+              id: parcels.id,
+              status: parcels.status,
+              trackingNo: parcels.trackingNo,
+              riderId: parcels.riderId,
+            })
+            .from(parcels)
+            .where(eq(parcels.id, parcelId))
+            .limit(1);
+
+          if (!parcel || parcel.status !== 'ASSIGNED') {
+            logWarnEvent(this.logger, 'Queue', 'scheduler.skipped', 'QUEUE_SCHEDULE_SKIPPED', {
+              job: JOB_RIDER_RESPONSE,
+              parcelId,
+              reason: 'parcel is no longer awaiting a rider response',
+            });
+            return;
+          }
+
+          const [rider] = parcel.riderId
+            ? await db
+                .select({ id: users.id, name: users.name })
+                .from(users)
+                .where(eq(users.id, parcel.riderId))
+                .limit(1)
+            : [];
+
+          const changed = await statusService.changeStatus(parcelId, 'APPROVED', {
+            source: 'scheduler',
+            actorId: null,
+            note: 'Rider did not answer the assignment in time',
+            expectedStatus: 'ASSIGNED',
+            riderId: null,
+          });
+
+          if (!changed) {
+            logWarnEvent(this.logger, 'Queue', 'scheduler.skipped', 'QUEUE_SCHEDULE_SKIPPED', {
+              job: JOB_RIDER_RESPONSE,
+              parcelId,
+              reason: 'parcel changed before the offer expired',
+            });
+            return;
+          }
+
+          await this.notifications.addRiderDecline({
+            id: `${parcelId}:${Date.now()}`,
+            parcelId,
+            trackingNo: parcel.trackingNo,
+            riderId: rider?.id ?? null,
+            riderName: rider?.name ?? 'Rider',
+            reason: 'No response before the offer expired',
+            note: null,
+            createdAt: new Date().toISOString(),
+          });
+
+          logEvent(this.logger, 'Assignments', 'offer.timeout', 'RIDER_OFFER_TIMEOUT', {
+            parcelId,
+            trackingNo: parcel.trackingNo,
+            riderId: rider?.id ?? 'unknown',
+          });
           return;
         }
 

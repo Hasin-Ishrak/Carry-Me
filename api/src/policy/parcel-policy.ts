@@ -63,6 +63,7 @@ export function can(
     case 'assign':
       return (
         isAdmin &&
+        (parcel.status === 'APPROVED' || parcel.status === 'ASSIGNED') &&
         action.rider.role === 'RIDER' &&
         action.rider.zoneId !== null &&
         action.rider.zoneId === parcel.zoneId

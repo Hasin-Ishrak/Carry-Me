@@ -28,6 +28,8 @@ export interface ChangeStatusOptions {
   /** Jobs that accept more than one current state list them here. */
   expectedStatuses?: ParcelStatus[];
   reasonCode?: FailureReason | null;
+  /** Clears or replaces the rider in the same locked transaction. */
+  riderId?: string | null;
 }
 
 @Injectable()
@@ -100,6 +102,7 @@ export class ParcelStatusService {
           attempts,
           isDelayed: false,
           updatedAt: new Date(),
+          ...(options.riderId !== undefined ? { riderId: options.riderId } : {}),
         })
         .where(eq(parcels.id, parcelId))
         .returning();

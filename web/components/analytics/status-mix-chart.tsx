@@ -9,6 +9,7 @@ import type { AnalyticsStatusSlice, ParcelStatus } from '@/lib/types';
 const STATUS_COLOR: Record<ParcelStatus, string> = {
   PENDING: CHART.inkMuted,
   APPROVED: CHART.route,
+  ASSIGNED: CHART.signal,
   PICKED_UP: CHART.routeMid,
   OUT_FOR_DELIVERY: CHART.signal,
   DELIVERED: CHART.delivery,

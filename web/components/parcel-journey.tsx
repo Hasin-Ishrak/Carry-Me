@@ -10,7 +10,7 @@ import type { ParcelStatus } from '@/lib/types';
 
 const FOG = '#F4F7F5';
 const INK = '#0C1B2A';
-const ROUTE = '#1457FF';
+const ROUTE = '#B83A2E';
 const SIGNAL = '#F0642D';
 const DELIVERY = '#38C08B';
 const TAN = '#E8C89A';
@@ -25,6 +25,7 @@ const BOX_POSE: Record<
 > = {
   PENDING: { x: 104, y: 132, rotate: 0, scale: 1 },
   APPROVED: { x: 104, y: 130, rotate: 0, scale: 1.06 },
+  ASSIGNED: { x: 104, y: 130, rotate: 0, scale: 1.06 },
   PICKED_UP: { x: 268, y: 148, rotate: 0, scale: 0.8 },
   OUT_FOR_DELIVERY: { x: 347, y: 150, rotate: -3, scale: 0.8 },
   DELIVERED: { x: 566, y: 178, rotate: -4, scale: 1 },
@@ -466,6 +467,13 @@ function JourneyScene({ status }: { status: ParcelStatus }) {
         </>
       )}
 
+      {status === 'ASSIGNED' && (
+        <>
+          <circle cx="104" cy="130" r="42" fill={SIGNAL} opacity="0.16" />
+          <circle cx="104" cy="130" r="30" fill={SIGNAL} opacity="0.1" />
+        </>
+      )}
+
       {status === 'PICKED_UP' && <CargoTruck />}
       {status === 'OUT_FOR_DELIVERY' && <DeliveryScooter />}
       {status === 'DELIVERED' && <ReceivingHands />}
@@ -479,6 +487,7 @@ function JourneyScene({ status }: { status: ParcelStatus }) {
       </g>
 
       {status === 'APPROVED' && <ReadyTag />}
+      {status === 'ASSIGNED' && <ReadyTag />}
       {status === 'FAILED' && <WarningMarker />}
       {status === 'CANCELLED' && <CancelledCross />}
       {status === 'DELIVERED' && <DeliveredStamp />}

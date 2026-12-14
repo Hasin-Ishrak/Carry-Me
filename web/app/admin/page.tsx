@@ -6,6 +6,7 @@ import { Boxes, Check, CircleAlert, Clock, Eye, Loader2, RefreshCw, X } from 'lu
 import { AssignRider } from '@/components/admin/assign-rider';
 import { FailedIntake } from '@/components/admin/failed-intake';
 import { RegisterTable } from '@/components/admin/register-table';
+import { RiderDeclineBanner } from '@/components/admin/rider-decline-banner';
 import { AppShell } from '@/components/app-shell';
 import { AuthSplash } from '@/components/auth-splash';
 import { EmptyState } from '@/components/empty-state';
@@ -42,7 +43,6 @@ import {
   delayedFor,
   failureReasonLabel,
   isDelayed,
-  isTerminal,
   parcelTrackingNo,
   parcelZoneName,
   paymentLabel,
@@ -56,6 +56,7 @@ type RegisterTab = 'active' | 'successful' | 'exceptions';
 const ACTIVE_STATUSES: ParcelStatus[] = [
   'PENDING',
   'APPROVED',
+  'ASSIGNED',
   'PICKED_UP',
   'OUT_FOR_DELIVERY',
 ];
@@ -72,13 +73,34 @@ function newestFirst(a: Parcel, b: Parcel): number {
   return parcelTime(b) - parcelTime(a);
 }
 
-// Subtle accents: signal marks work that still needs a rider, route marks freight
-// booked in the last two hours. Both reads stack into a stronger signal stripe.
+// Dispatch order: approved parcels with no rider first, then pending approvals,
+// then live rider offers, then everything already moving.
+function dispatchRank(parcel: Parcel): number {
+  if (parcel.status === 'APPROVED' && !parcel.riderId) return 0;
+  if (parcel.status === 'PENDING') return 1;
+  if (parcel.status === 'ASSIGNED') return 2;
+  if (!parcel.riderId) return 3;
+  return 4;
+}
+
+function dispatchOrder(a: Parcel, b: Parcel): number {
+  return dispatchRank(a) - dispatchRank(b) || newestFirst(a, b);
+}
+
+// Subtle accents: signal marks work that still needs a rider, route marks live
+// rider offers and freight booked in the last two hours. A fresh row keeps a
+// stronger stripe; the tint still stacks on top.
 function activeRowClassName(parcel: Parcel, now: number): string | undefined {
   const unassigned = !parcel.riderId;
+  const waitingForRider = parcel.status === 'ASSIGNED';
   const age = now - parcelTime(parcel);
   const fresh = age >= 0 && age <= FRESH_WINDOW_MS;
 
+  if (waitingForRider) {
+    return fresh
+      ? 'border-l-[3px] border-l-route bg-route/[0.09]'
+      : 'border-l-2 border-l-route bg-route-soft/50';
+  }
   if (unassigned && fresh) return 'border-l-[3px] border-l-signal bg-signal/[0.08]';
   if (unassigned) return 'border-l-2 border-l-signal bg-signal-soft/40';
   if (fresh) return 'border-l-2 border-l-route bg-route/[0.05]';
@@ -97,6 +119,7 @@ function AdminWorkspace() {
   const [approveTarget, setApproveTarget] = useState<Parcel | null>(null);
   const [approvingId, setApprovingId] = useState<string | null>(null);
   const [registerTab, setRegisterTab] = useState<RegisterTab>('active');
+  const [declineRefreshKey, setDeclineRefreshKey] = useState(0);
   const [failureReasons, setFailureReasons] = useState<
     Record<string, { label: string; note: string | null }>
   >({});
@@ -108,12 +131,7 @@ function AdminWorkspace() {
     () =>
       parcels.data
         .filter((parcel) => ACTIVE_STATUSES.includes(parcel.status))
-        .sort((a, b) => {
-          const aUnassigned = !a.riderId;
-          const bUnassigned = !b.riderId;
-          if (aUnassigned !== bUnassigned) return aUnassigned ? -1 : 1;
-          return newestFirst(a, b);
-        }),
+        .sort(dispatchOrder),
     [parcels.data],
   );
   const successfulParcels = useMemo(
@@ -173,13 +191,13 @@ function AdminWorkspace() {
 
   const stats = useMemo(() => {
     const awaiting = parcels.data.filter((parcel) => parcel.status === 'PENDING').length;
-    const unassigned = parcels.data.filter(
-      (parcel) => !isTerminal(parcel.status) && !parcel.riderId,
-    ).length;
+    const awaitingRider = parcels.data.filter((parcel) => parcel.status === 'APPROVED').length;
+    const offersOut = parcels.data.filter((parcel) => parcel.status === 'ASSIGNED').length;
     return [
       { label: 'In network', value: parcels.data.length, tone: 'default' as const },
       { label: 'Awaiting approval', value: awaiting, tone: 'muted' as const },
-      { label: 'Unassigned', value: unassigned, tone: 'route' as const },
+      { label: 'Awaiting rider', value: awaitingRider, tone: 'signal' as const },
+      { label: 'Rider offers', value: offersOut, tone: 'route' as const },
       { label: 'Delayed', value: delayed.length, tone: 'signal' as const },
       { label: 'Intake errors', value: intake.data.length, tone: 'signal' as const },
     ];
@@ -195,18 +213,25 @@ function AdminWorkspace() {
   };
 
   function handleAssigned(parcel: Parcel, rider: User) {
+    // The assign endpoint returns the updated parcel (status ASSIGNED), so merge
+    // the server row and fall back to the rider just picked.
     parcels.setData((current) =>
       current.map((item) =>
         item.id === parcel.id
           ? {
               ...item,
-              riderId: rider.id,
-              rider: { id: rider.id, name: rider.name, email: rider.email },
+              ...parcel,
+              riderId: parcel.riderId ?? rider.id,
+              rider: parcel.rider ?? { id: rider.id, name: rider.name, email: rider.email },
             }
           : item,
       ),
     );
-    setNotice(`${parcelTrackingNo(parcel)} assigned to ${rider.name}.`);
+    setNotice(
+      `${parcelTrackingNo(parcel)} offer sent to ${rider.name}. Waiting for the rider to accept.`,
+    );
+    // A fast decline can land right after the assignment; pull the notice feed.
+    setDeclineRefreshKey((value) => value + 1);
   }
 
   async function approveParcel(parcel: Parcel) {
@@ -219,7 +244,7 @@ function AdminWorkspace() {
         current.map((item) => (item.id === parcel.id ? { ...item, ...updated } : item)),
       );
       setApproveTarget(null);
-      setNotice(`${parcelTrackingNo(parcel)} approved and ready for pickup.`);
+      setNotice(`${parcelTrackingNo(parcel)} approved and waiting for rider assignment.`);
     } catch (cause) {
       setActionError(errorMessage(cause));
       setApproveTarget(null);
@@ -615,6 +640,8 @@ function AdminWorkspace() {
                   />
                 )}
 
+                <RiderDeclineBanner refreshKey={declineRefreshKey} />
+
                 <Tabs
                   value={registerTab}
                   onValueChange={(value) => setRegisterTab(value as RegisterTab)}
@@ -838,7 +865,7 @@ function AdminWorkspace() {
             <AlertDialogTitle>Approve this order?</AlertDialogTitle>
             <AlertDialogDescription>
               {approveTarget
-                ? `Waybill ${parcelTrackingNo(approveTarget)} will move to Ready for pickup. The merchant and customer will see the approval. The rider can collect it after approval.`
+                ? `Waybill ${parcelTrackingNo(approveTarget)} will move to Approved and wait for a rider assignment. The merchant and customer will see the approval. Choose a rider from the register once it clears.`
                 : ''}
             </AlertDialogDescription>
           </AlertDialogHeader>

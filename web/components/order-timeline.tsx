@@ -30,22 +30,24 @@ interface Progress {
 function progressOf(status: ParcelStatus): Progress {
   switch (status) {
     case 'DELIVERED':
-      return { current: 4, tone: 'delivered', halted: false };
+      return { current: 5, tone: 'delivered', halted: false };
     case 'OUT_FOR_DELIVERY':
-      return { current: 3, tone: 'normal', halted: false };
+      return { current: 4, tone: 'normal', halted: false };
     case 'PICKED_UP':
+      return { current: 3, tone: 'normal', halted: false };
+    case 'ASSIGNED':
       return { current: 2, tone: 'normal', halted: false };
     case 'APPROVED':
       return { current: 1, tone: 'normal', halted: false };
     case 'FAILED':
       return {
-        current: 3,
+        current: 4,
         tone: 'exception',
         halted: true,
         exception: 'Delivery attempt failed',
       };
     case 'RETURNED':
-      return { current: 3, tone: 'muted', halted: true, exception: 'Returning to merchant' };
+      return { current: 4, tone: 'muted', halted: true, exception: 'Returning to merchant' };
     case 'CANCELLED':
       return { current: -1, tone: 'muted', halted: true, exception: 'Order cancelled' };
     case 'PENDING':

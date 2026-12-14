@@ -8,6 +8,7 @@ export const JOB_INTAKE = 'intake';
 export const JOB_AUTO_CANCEL = 'auto-cancel';
 export const JOB_RETRY_DELIVERY = 'retry-delivery';
 export const JOB_ATTACHMENT_FINALIZE = 'attachment-finalize';
+export const JOB_RIDER_RESPONSE = 'rider-response';
 
 export interface IntakeAttachmentData {
   kind: AttachmentKind;
@@ -48,6 +49,8 @@ export const autoCancelJobId = (parcelId: string): string =>
   `auto-cancel-${parcelId}`;
 export const retryDeliveryJobId = (parcelId: string): string =>
   `retry-delivery-${parcelId}`;
+export const riderResponseJobId = (parcelId: string): string =>
+  `rider-response-${parcelId}`;
 export const attachmentJobId = (attachmentId: string): string =>
   `attachment-${attachmentId}`;
 

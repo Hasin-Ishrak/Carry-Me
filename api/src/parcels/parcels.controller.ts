@@ -20,6 +20,7 @@ import {
   AssignParcelDto,
   BulkParcelsDto,
   ChangeParcelStatusDto,
+  DeclineAssignmentDto,
   UpdateReceiverDto,
   parseBulkParcels,
 } from './dto/parcels.dto';
@@ -145,6 +146,25 @@ export class ParcelsController {
     @Body() dto: AssignParcelDto,
   ) {
     return this.parcelsService.assign(user, id, dto.riderId);
+  }
+
+  @Post(':id/accept')
+  @Roles('RIDER')
+  accept(
+    @CurrentUser() user: AuthUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    return this.parcelsService.acceptAssignment(user, id);
+  }
+
+  @Post(':id/decline')
+  @Roles('RIDER')
+  decline(
+    @CurrentUser() user: AuthUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: DeclineAssignmentDto,
+  ) {
+    return this.parcelsService.declineAssignment(user, id, dto.reason, dto.note);
   }
 
   @Post(':id/status')

@@ -74,6 +74,7 @@ describe('parcel policy', () => {
     it('rejects the owner after PENDING', () => {
       for (const status of [
         'APPROVED',
+        'ASSIGNED',
         'PICKED_UP',
         'OUT_FOR_DELIVERY',
         'DELIVERED',
@@ -99,6 +100,7 @@ describe('parcel policy', () => {
     it('rejects another merchant and non-pending parcels', () => {
       expect(can(merchant2, { kind: 'cancel' }, parcel())).toBe(false);
       expect(can(merchant1, { kind: 'cancel' }, parcel({ status: 'APPROVED' }))).toBe(false);
+      expect(can(merchant1, { kind: 'cancel' }, parcel({ status: 'ASSIGNED' }))).toBe(false);
       expect(can(merchant1, { kind: 'cancel' }, parcel({ status: 'PICKED_UP' }))).toBe(false);
     });
 
@@ -116,6 +118,7 @@ describe('parcel policy', () => {
     it('rejects parcels that are no longer pending', () => {
       for (const status of [
         'APPROVED',
+        'ASSIGNED',
         'PICKED_UP',
         'OUT_FOR_DELIVERY',
         'DELIVERED',
@@ -134,14 +137,7 @@ describe('parcel policy', () => {
   });
 
   describe('RIDER changeStatus', () => {
-    it('allows valid rider transitions for an assigned parcel', () => {
-      expect(
-        can(
-          rider1,
-          { kind: 'changeStatus', target: 'PICKED_UP' },
-          parcel({ status: 'APPROVED' }),
-        ),
-      ).toBe(true);
+    it('allows valid rider transitions after pick up', () => {
       expect(
         can(
           rider1,
@@ -165,6 +161,53 @@ describe('parcel policy', () => {
       ).toBe(true);
     });
 
+    it('exposes no generic transition out of ASSIGNED', () => {
+      for (const target of [
+        'PICKED_UP',
+        'APPROVED',
+        'CANCELLED',
+        'OUT_FOR_DELIVERY',
+        'DELIVERED',
+        'FAILED',
+      ] as const) {
+        expect(
+          can(rider1, { kind: 'changeStatus', target }, parcel({ status: 'ASSIGNED' })),
+        ).toBe(false);
+      }
+    });
+
+    it('rejects APPROVED -> PICKED_UP for riders (accept is explicit)', () => {
+      expect(
+        can(
+          rider1,
+          { kind: 'changeStatus', target: 'PICKED_UP' },
+          parcel({ status: 'APPROVED' }),
+        ),
+      ).toBe(false);
+    });
+
+    it('only accepts rider requestable target statuses', () => {
+      for (const target of [
+        'PENDING',
+        'APPROVED',
+        'ASSIGNED',
+        'PICKED_UP',
+        'RETURNED',
+        'CANCELLED',
+      ] as const) {
+        for (const status of [
+          'APPROVED',
+          'ASSIGNED',
+          'PICKED_UP',
+          'OUT_FOR_DELIVERY',
+        ] as const) {
+          expect(can(rider1, { kind: 'changeStatus', target }, parcel({ status }))).toBe(
+            false,
+          );
+        }
+      }
+    });
+
     it('rejects FAILED -> OUT_FOR_DELIVERY for riders (scheduler only)', () => {
       expect(
         can(
@@ -173,6 +216,20 @@ describe('parcel policy', () => {
           parcel({ status: 'FAILED' }),
         ),
       ).toBe(false);
+    });
+
+    it('rejects every rider path out of FAILED', () => {
+      for (const target of [
+        'OUT_FOR_DELIVERY',
+        'DELIVERED',
+        'RETURNED',
+        'PICKED_UP',
+        'ASSIGNED',
+      ] as const) {
+        expect(
+          can(rider1, { kind: 'changeStatus', target }, parcel({ status: 'FAILED' })),
+        ).toBe(false);
+      }
     });
 
     it('rejects RETURNED and CANCELLED as rider requests', () => {
@@ -214,6 +271,20 @@ describe('parcel policy', () => {
           parcel({ status: 'PICKED_UP' }),
         ),
       ).toBe(false);
+      expect(
+        can(
+          rider1,
+          { kind: 'changeStatus', target: 'FAILED' },
+          parcel({ status: 'PICKED_UP' }),
+        ),
+      ).toBe(false);
+      expect(
+        can(
+          rider1,
+          { kind: 'changeStatus', target: 'DELIVERED' },
+          parcel({ status: 'PICKED_UP' }),
+        ),
+      ).toBe(false);
     });
 
     it('rejects unassigned riders, other roles and final statuses', () => {
@@ -237,15 +308,56 @@ describe('parcel policy', () => {
   });
 
   describe('ADMIN assign', () => {
-    it('allows a rider in the same zone on a non-final parcel', () => {
+    it('allows a rider in the same zone on an approved parcel', () => {
       expect(
-        can(admin, { kind: 'assign', rider: riderCandidate }, parcel()),
+        can(
+          admin,
+          { kind: 'assign', rider: riderCandidate },
+          parcel({ status: 'APPROVED' }),
+        ),
       ).toBe(true);
+    });
+
+    it('allows re-offering an already assigned parcel in the same zone', () => {
+      expect(
+        can(
+          admin,
+          { kind: 'assign', rider: riderCandidate },
+          parcel({ status: 'ASSIGNED' }),
+        ),
+      ).toBe(true);
+    });
+
+    it('rejects a pending parcel', () => {
+      expect(
+        can(admin, { kind: 'assign', rider: riderCandidate }, parcel({ status: 'PENDING' })),
+      ).toBe(false);
     });
 
     it('rejects a rider from another zone', () => {
       expect(
-        can(admin, { kind: 'assign', rider: otherZoneRider }, parcel()),
+        can(
+          admin,
+          { kind: 'assign', rider: otherZoneRider },
+          parcel({ status: 'APPROVED' }),
+        ),
+      ).toBe(false);
+      expect(
+        can(
+          admin,
+          { kind: 'assign', rider: otherZoneRider },
+          parcel({ status: 'ASSIGNED' }),
+        ),
+      ).toBe(false);
+    });
+
+    it('rejects a rider with no zone', () => {
+      expect(
+        can(
+          admin,
+          { kind: 'assign', rider: { id: 'rider-3', role: 'RIDER', zoneId: null } },
+          parcel({ status: 'APPROVED' }),
+        ),
       ).toBe(false);
     });
 
@@ -254,17 +366,32 @@ describe('parcel policy', () => {
         can(
           admin,
           { kind: 'assign', rider: { id: 'merchant-1', role: 'MERCHANT', zoneId: 'zone-1' } },
-          parcel(),
+          parcel({ status: 'APPROVED' }),
+        ),
+      ).toBe(false);
+      expect(
+        can(
+          admin,
+          { kind: 'assign', rider: { id: 'admin-1', role: 'ADMIN', zoneId: 'zone-1' } },
+          parcel({ status: 'APPROVED' }),
         ),
       ).toBe(false);
     });
 
-    it('rejects final parcels and non-admin actors', () => {
+    it('rejects final parcels and cancelled parcels', () => {
+      for (const status of ['DELIVERED', 'RETURNED', 'CANCELLED'] as const) {
+        expect(
+          can(admin, { kind: 'assign', rider: riderCandidate }, parcel({ status })),
+        ).toBe(false);
+      }
+    });
+
+    it('rejects non-admin actors', () => {
       expect(
-        can(admin, { kind: 'assign', rider: riderCandidate }, parcel({ status: 'DELIVERED' })),
+        can(merchant1, { kind: 'assign', rider: riderCandidate }, parcel({ status: 'APPROVED' })),
       ).toBe(false);
       expect(
-        can(merchant1, { kind: 'assign', rider: riderCandidate }, parcel()),
+        can(rider1, { kind: 'assign', rider: riderCandidate }, parcel({ status: 'APPROVED' })),
       ).toBe(false);
     });
   });

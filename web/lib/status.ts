@@ -1,8 +1,10 @@
 import type {
+  AssignmentDeclineReason,
   FailureReasonCode,
   Parcel,
   ParcelStatus,
   PaymentType,
+  RiderDeclineNotice,
   Zone,
 } from './types';
 
@@ -23,15 +25,22 @@ export const STATUS_META: Record<ParcelStatus, StatusMeta> = {
     dot: 'bg-ink',
   },
   APPROVED: {
-    label: 'Ready for pickup',
-    description: 'Approved by dispatch. Waiting for the rider to collect from the merchant.',
-    tone: 'route',
-    badge: 'border-route/25 bg-route-soft text-route-dark',
-    dot: 'bg-route',
+    label: 'Approved · awaiting rider',
+    description: 'Dispatch checked the order and is choosing a rider.',
+    tone: 'pending',
+    badge: 'border-ink/20 bg-white text-ink',
+    dot: 'bg-ink-muted',
+  },
+  ASSIGNED: {
+    label: 'Waiting for rider',
+    description: 'A rider has the offer and must accept or decline it.',
+    tone: 'signal',
+    badge: 'border-signal/30 bg-signal-soft text-signal-dark',
+    dot: 'bg-signal',
   },
   PICKED_UP: {
-    label: 'Picked up',
-    description: 'Collected from the merchant and checked in.',
+    label: 'Ready for pickup',
+    description: 'The rider accepted the assignment and will collect from the merchant.',
     tone: 'route',
     badge: 'border-route/25 bg-route-soft text-route-dark',
     dot: 'bg-route',
@@ -76,6 +85,7 @@ export const STATUS_META: Record<ParcelStatus, StatusMeta> = {
 export const ALL_STATUSES: ParcelStatus[] = [
   'PENDING',
   'APPROVED',
+  'ASSIGNED',
   'PICKED_UP',
   'OUT_FOR_DELIVERY',
   'DELIVERED',
@@ -90,10 +100,11 @@ export const TERMINAL_STATUSES: ParcelStatus[] = [
   'CANCELLED',
 ];
 
-// CONCEPT: Rider transitions are a one-way route; FAILED hands back to dispatch and never re-enters the last mile.
+// CONCEPT: Rider transitions are a one-way route; accepting an offer is a dedicated endpoint.
 export const RIDER_TRANSITIONS: Record<ParcelStatus, ParcelStatus[]> = {
   PENDING: [],
-  APPROVED: ['PICKED_UP'],
+  APPROVED: [],
+  ASSIGNED: [],
   PICKED_UP: ['OUT_FOR_DELIVERY'],
   OUT_FOR_DELIVERY: ['DELIVERED', 'FAILED'],
   FAILED: [],
@@ -103,11 +114,21 @@ export const RIDER_TRANSITIONS: Record<ParcelStatus, ParcelStatus[]> = {
 };
 
 export const RIDER_ACTION_LABEL: Record<string, string> = {
-  PICKED_UP: 'Mark picked up',
+  PICKED_UP: 'Accept assignment',
   OUT_FOR_DELIVERY: 'Out for delivery',
   DELIVERED: 'Mark delivered',
   FAILED: 'Report failed attempt',
 };
+
+export const ASSIGNMENT_DECLINE_REASONS: {
+  value: AssignmentDeclineReason;
+  label: string;
+}[] = [
+  { value: 'TOO_MANY_PARCELS', label: 'Too many parcels' },
+  { value: 'OUTSIDE_ROUTE', label: 'Outside my route' },
+  { value: 'OFF_DUTY', label: 'Going off duty' },
+  { value: 'OTHER', label: 'Other reason' },
+];
 
 export const RIDER_NOTE_ACTIONS: ParcelStatus[] = ['FAILED'];
 
@@ -158,6 +179,7 @@ export function delayedFor(parcel: Parcel, now = Date.now()): number {
 export const MAIN_STAGES: ParcelStatus[] = [
   'PENDING',
   'APPROVED',
+  'ASSIGNED',
   'PICKED_UP',
   'OUT_FOR_DELIVERY',
   'DELIVERED',
@@ -165,8 +187,9 @@ export const MAIN_STAGES: ParcelStatus[] = [
 
 export const STAGE_LABEL: Record<string, string> = {
   PENDING: 'Processing',
-  APPROVED: 'Ready for pickup',
-  PICKED_UP: 'Picked up',
+  APPROVED: 'Approved',
+  ASSIGNED: 'Rider offer',
+  PICKED_UP: 'Ready for pickup',
   OUT_FOR_DELIVERY: 'Out for delivery',
   DELIVERED: 'Delivered',
 };
