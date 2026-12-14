@@ -4,8 +4,10 @@ import { useCallback, type ReactNode } from 'react';
 import { PackageSearch, RefreshCw } from 'lucide-react';
 
 import { EmptyState } from '@/components/empty-state';
+import { AttachmentPanel } from '@/components/parcels/attachment-panel';
 import { ParcelJourney } from '@/components/parcel-journey';
 import { OrderTimeline } from '@/components/order-timeline';
+import { TrackingShare } from '@/components/share/tracking-share';
 import { StatusBadge } from '@/components/status-badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -20,22 +22,29 @@ import { api } from '@/lib/api';
 import { formatDateTime, formatMoney } from '@/lib/format';
 import {
   failureReasonLabel,
+  parcelTrackingNo,
   paymentLabel,
   paymentTypeOf,
   collectibleAmount,
   statusMeta,
 } from '@/lib/status';
-import type { Parcel, ParcelEvent } from '@/lib/types';
+import type { Parcel, ParcelEvent, Role } from '@/lib/types';
 
 export function ParcelDetailSheet({
   parcel,
   open,
   onOpenChange,
+  role,
+  canEditAttachments,
   children,
 }: {
   parcel: Parcel | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Optional viewer role. When supplied, only merchants can edit attachments. */
+  role?: Role;
+  /** Overrides the pending-status default for attachment editing. */
+  canEditAttachments?: boolean;
   children?: ReactNode;
 }) {
   const loader = useCallback(
@@ -47,6 +56,11 @@ export function ParcelDetailSheet({
   if (!parcel) return null;
 
   const meta = statusMeta(parcel.status);
+  const trackingNo = parcel.trackingNo?.trim() ? parcelTrackingNo(parcel) : null;
+  // The API enforces ownership; this only decides whether the form is shown.
+  const attachmentEditingAllowed = canEditAttachments ?? parcel.status === 'PENDING';
+  const showAttachmentEditor =
+    attachmentEditingAllowed && (role === undefined || role === 'MERCHANT');
   const latestFailure = [...events.data]
     .reverse()
     .find((event) => event.status === 'FAILED');
@@ -116,6 +130,19 @@ export function ParcelDetailSheet({
               )}
             </div>
           )}
+
+          {trackingNo && (
+            <section aria-labelledby="detail-share-heading">
+              <h3 id="detail-share-heading" className="eyebrow">
+                Share
+              </h3>
+              <div className="mt-3">
+                <TrackingShare trackingNo={trackingNo} />
+              </div>
+            </section>
+          )}
+
+          <AttachmentPanel parcel={parcel} canEdit={showAttachmentEditor} />
 
           <section aria-labelledby="detail-events-heading">
             <div className="flex items-center justify-between gap-3">
