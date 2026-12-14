@@ -76,7 +76,7 @@ function actionVariant(status: ParcelStatus): 'default' | 'success' | 'outline' 
   return 'default';
 }
 
-function RiderWorkspace() {
+function RiderWorkspace({ riderZoneId }: { riderZoneId?: string | null }) {
   const parcels = useApiResource<Parcel[]>(api.listParcels, []);
   const zones = useApiResource<Zone[]>(api.listZones, []);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -405,6 +405,7 @@ function RiderWorkspace() {
             offers={offers}
             busyId={busyId}
             zones={zones.data}
+            riderZoneId={riderZoneId}
             onAccept={(parcel) => void acceptAssignment(parcel)}
             onDecline={declineAssignment}
           />
@@ -657,7 +658,7 @@ export default function RiderPage() {
 
   return (
     <AppShell user={user}>
-      <RiderWorkspace />
+      <RiderWorkspace riderZoneId={user.zoneId} />
     </AppShell>
   );
 }

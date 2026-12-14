@@ -33,12 +33,15 @@ export function AssignmentOffers({
   offers,
   busyId,
   zones,
+  riderZoneId,
   onAccept,
   onDecline,
 }: {
   offers: Parcel[];
   busyId: string | null;
   zones?: Zone[];
+  /** Zone of the signed-in rider; offers outside it get a cross-zone note. */
+  riderZoneId?: string | null;
   onAccept: (parcel: Parcel) => void;
   /** Resolves true when the decline reached dispatch, so the dialog can close. */
   onDecline: (parcel: Parcel, result: DeclineResult) => Promise<boolean>;
@@ -48,6 +51,9 @@ export function AssignmentOffers({
   const [target, setTarget] = useState<Parcel | null>(null);
   const offerKey = offers.map((parcel) => parcel.id).join('|');
   const targetBusy = target ? busyId === target.id : false;
+  const riderZoneName = riderZoneId
+    ? (zones?.find((zone) => zone.id === riderZoneId)?.name ?? null)
+    : null;
 
   useEffect(() => {
     if (target && !offers.some((parcel) => parcel.id === target.id)) {
@@ -99,6 +105,10 @@ export function AssignmentOffers({
         {offers.map((parcel) => {
           const busy = busyId === parcel.id;
           const prepaid = paymentTypeOf(parcel) === 'PREPAID';
+          const parcelZoneId = parcel.zoneId ?? parcel.zone?.id ?? null;
+          const crossZone = Boolean(
+            parcelZoneId && riderZoneId && parcelZoneId !== riderZoneId,
+          );
           return (
             <article
               key={parcel.id}
@@ -141,11 +151,23 @@ export function AssignmentOffers({
                     )}
                   </dd>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <dt className="font-mono text-[9px] uppercase tracking-[0.14em] text-ink-muted">
                     Zone
                   </dt>
-                  <dd className="mt-0.5 text-ink">{parcelZoneName(parcel, zones)}</dd>
+                  <dd className="mt-0.5 text-ink">
+                    {parcelZoneName(parcel, zones)}
+                    {riderZoneName && (
+                      <span className="mt-0.5 block text-[10px] leading-snug text-ink-muted">
+                        Your zone: {riderZoneName}
+                      </span>
+                    )}
+                  </dd>
+                  {crossZone && (
+                    <p className="mt-1 text-[11px] leading-snug text-signal-dark">
+                      Cross-zone assignment — confirm with dispatch.
+                    </p>
+                  )}
                 </div>
                 <div>
                   <dt className="font-mono text-[9px] uppercase tracking-[0.14em] text-ink-muted">
