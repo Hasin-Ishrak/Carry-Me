@@ -20,12 +20,12 @@ The short version: Postgres is the source of truth, Redis is the coordination la
 
 RBAC asks: "What is your role?" ABAC asks a richer question: "Who are you, what are you trying to do, and what are the attributes of this record?"
 
-In Carry Me, a role alone is not enough. A merchant may read parcels, but only their own. A rider may change a status, but only on an approved parcel assigned to them. An admin may approve a pending parcel and assign a rider, but only a rider in the parcel's zone. And nobody may mutate a parcel that is already `DELIVERED`, `RETURNED`, or `CANCELLED`.
+In Carry Me, a role alone is not enough. A merchant may read parcels, but only their own. A rider may change a status, but only on an approved parcel assigned to them. An admin may approve a pending parcel and assign any rider; a rider in another region needs an explicit dispatch confirmation, which is written into the parcel event. And nobody may mutate a parcel that is already `DELIVERED`, `RETURNED`, or `CANCELLED`.
 
 There are two layers:
 
 1. **Coarse role gate.** `@Roles(...)` on a route checks the role before the handler runs (`api/src/common/guards/roles.guard.ts`). For example, only merchants reach `POST /parcels/bulk`.
-2. **Fine-grained policy.** `can()` in `api/src/policy/parcel-policy.ts` checks ownership, assignment, zone, status, and the requested action. `scopeFor()` adds a SQL row filter so a merchant's list query only sees their rows.
+2. **Fine-grained policy.** `can()` in `api/src/policy/parcel-policy.ts` checks ownership, assignment, status, and the requested action. `scopeFor()` adds a SQL row filter so a merchant's list query only sees their rows.
 
 ### Where it lives
 
@@ -55,12 +55,13 @@ curl -i -X POST "$API/parcels/$PARCEL_ID/cancel" \
 ```
 
 ```bash
-# admin tries to assign a South rider to a North parcel
+# admin assigns a South rider to a North parcel on purpose
 curl -i -X POST "$API/parcels/$PARCEL_ID/assign" \
   -H "Authorization: Bearer $ADMIN" \
   -H "Content-Type: application/json" \
   -d '{"riderId":"cccccccc-cccc-4ccc-8ccc-ccccccccccc3"}'
-# 403 Forbidden: rider zone does not match parcel zone
+# 200 OK: dispatch confirmed the cross-zone warning
+# event note: Assignment offered to rider3 (cross-zone, confirmed by dispatch)
 ```
 
 ```bash
@@ -76,7 +77,7 @@ The 404s are deliberate: out-of-scope IDs should not reveal that a record exists
 
 ### Automated test
 
-`api/src/policy/parcel-policy.spec.ts` is the ABAC matrix. It covers read access for all three roles, merchant edit/cancel only while `PENDING`, admin approval only while `PENDING`, admin assignment only within the parcel zone, rider transitions only for assigned parcels after `APPROVED`, the scheduler-only `FAILED -> OUT_FOR_DELIVERY` rule, final-status immutability, and the SQL scope helper.
+`api/src/policy/parcel-policy.spec.ts` is the ABAC matrix. It covers read access for all three roles, merchant edit/cancel only while `PENDING`, admin approval only while `PENDING`, admin assignment to any rider (same or cross-zone) while `APPROVED` or re-offering an `ASSIGNED` parcel, rider transitions only for assigned parcels after `APPROVED`, the scheduler-only `FAILED -> OUT_FOR_DELIVERY` rule, final-status immutability, and the SQL scope helper.
 
 ```bash
 pnpm --filter @carry-me/api exec jest parcel-policy
@@ -121,6 +122,12 @@ An intake job carries everything needed to create one parcel: tracking number, m
 `createBulk()` computes the release time with `nextIntakeBoundary(now, INTAKE_WINDOW_MINUTES)`. In development the value is `1`, so a parcel uploaded at `10:30:17` is released at `10:31:00`. The job is added with `delay = releaseAt - now`, so the wait is a delayed queue job, not a polling loop.
 
 The tracking number uses the local date: `CL-YYMMDD-XXXXX`. The random part is five characters from `0-9A-Z`.
+
+### Seeing the intake window
+
+The window is not invisible. `GET /admin/intake/queued` merges the queue's `waiting` and `delayed` jobs into one list: tracking number, receiver, zone, queued time, release time, attempts, and state. The admin board shows that list as **Arriving soon** with a live countdown, then refreshes itself when the countdown reaches zero.
+
+The board also polls the parcel register every 10 seconds and refreshes on window focus, so a released job appears without a manual reload. Polling pauses while a dialog is open.
 
 ### Why redelivery is safe
 
@@ -499,7 +506,7 @@ Every queue add/start/complete/fail/retry, scheduler fire/skip, cron lock/run, R
 Approval and assignment are separate decisions.
 
 1. Admin approves: `PENDING → APPROVED`. No rider yet.
-2. Admin assigns a same-zone rider: `APPROVED → ASSIGNED`, `riderId` is set, an `ASSIGNED` event is written, and a delayed `rider-response-<parcelId>` job starts a 15-minute window.
+2. Admin assigns a rider: `APPROVED → ASSIGNED`, `riderId` is set, an `ASSIGNED` event is written, and a delayed `rider-response-<parcelId>` job starts a 15-minute window. Same-zone riders are listed first; a cross-zone rider is allowed after the admin confirms the warning, and the event note records `cross-zone, confirmed by dispatch`.
 3. Rider accepts: `ASSIGNED → PICKED_UP` (Ready for pickup), timeout job removed.
 4. Rider declines: `ASSIGNED → APPROVED` with `riderId = NULL` in the same locked transaction, timeout job removed, and a Redis notice is pushed.
 5. No response: the scheduler performs the same decline with the source `scheduler` and logs `RIDER_OFFER_TIMEOUT`.
@@ -540,7 +547,7 @@ Side effects happen **after** the transaction commits: cache invalidation, retry
 
 ## Running the tests
 
-The Jest suite covers the ABAC policy, a rider-visibility regression, delivery-area keywords, and attachment rules: 44 tests across four specs.
+The Jest suite covers the ABAC policy, a rider-visibility regression, the assignment lifecycle, delivery-area keywords, and attachment rules: 78 tests across five suites.
 
 ```bash
 pnpm test

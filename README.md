@@ -147,16 +147,22 @@ Every parcel detail sheet includes a QR code and copyable link for `/track/<trac
 
 The admin board has three tabs: **Active** (pending, approved, waiting for rider, ready for pickup, out for delivery), **Successful** (delivered, faded), and **Exceptions** (failed, returned, cancelled, signal tinted). In Active, unapproved rows and rows created in the last two hours get subtle tints and left borders; unassigned rows sort first.
 
+The board refreshes itself every 10 seconds and again when the tab regains focus, and shows how long ago it last synced. A manual **Refresh board** button stays available. While any dialog is open the polling pauses, so a rider picker never moves under the pointer.
+
+Merchant uploads spend `INTAKE_WINDOW_MINUTES` in the BullMQ intake queue before the worker turns them into parcels. The **Arriving soon** strip above the register lists those queued jobs with a live countdown to release, so the gap is visible instead of looking like a lost booking. The strip reads `GET /admin/intake/queued`, which merges the queue's `waiting` and `delayed` jobs.
+
 ## Rider assignment offers
 
-After approval, dispatch assigns a rider. The parcel becomes `ASSIGNED`, and only that rider sees the offer. The rider must accept or decline within 15 minutes (`RIDER_RESPONSE_MINUTES`).
+After approval, dispatch opens **Assign rider** and sends the offer. The picker groups riders by their current region and lists the parcel's own region first. The parcel becomes `ASSIGNED`, and only that rider sees the offer. The rider must accept or decline within 15 minutes (`RIDER_RESPONSE_MINUTES`).
+
+Dispatch may assign a rider from another region after a confirmation prompt (`Assign anyway`). The parcel event note records `cross-zone, confirmed by dispatch`, and the log line carries `crossZone=true`. A rider who changes region keeps every offer already sent to them; only new assignments use the new region.
 
 - Accept: `ASSIGNED → PICKED_UP`, shown as "Ready for pickup". The rider then marks out for delivery.
 - Decline: parcel returns to `APPROVED`, the rider is cleared, and the timeout job is removed.
 - No answer: the scheduler auto-declines with the same result.
 - Every decline is pushed to Redis under `admin:rider-declines`. The admin board polls it and shows a banner with the waybill, rider, and reason.
 
-Offers appear on the rider page within 10 seconds through polling, with Accept / Decline controls. Declines use preset reasons: too many parcels, outside route, off duty, or other with a note.
+Offers appear on the rider page within 10 seconds through polling, with Accept / Decline controls. A cross-zone offer also shows the rider's own region with a note to confirm with dispatch. Declines use preset reasons: too many parcels, outside route, off duty, or other with a note.
 
 ## Structured logs
 
@@ -389,7 +395,7 @@ Public tracking returns the current status and the timeline. It is cached in Red
 | `PATCH` | `/parcels/:id` | Merchant, own parcel, `PENDING` |
 | `POST` | `/parcels/:id/cancel` | Merchant, own parcel, `PENDING` |
 | `POST` | `/parcels/:id/approve` | Admin, `PENDING` parcel |
-| `POST` | `/parcels/:id/assign` | Admin, rider in the parcel zone, `APPROVED` or re-offer `ASSIGNED` |
+| `POST` | `/parcels/:id/assign` | Admin, any rider, `APPROVED` or re-offer `ASSIGNED`; cross-zone after confirmation |
 | `POST` | `/parcels/:id/accept` | Offered rider, `ASSIGNED` |
 | `POST` | `/parcels/:id/decline` | Offered rider, `ASSIGNED`, preset reason |
 | `POST` | `/parcels/:id/status` | Assigned rider, legal transition |
@@ -398,6 +404,7 @@ Public tracking returns the current status and the timeline. It is cached in Red
 | `GET` | `/reports/export-quota` | Merchant (own) or admin |
 | `POST` | `/reports/export-quota` | Reserve one analytics export |
 | `DELETE` | `/reports/export-quota/:id` | Release a failed export |
+| `GET` | `/admin/intake/queued` | Admin; waiting and delayed intake jobs |
 | `GET` | `/admin/intake/failed` | Admin |
 | `GET` | `/admin/rider-declines` | Admin |
 | `DELETE` | `/admin/rider-declines` | Admin |
@@ -405,7 +412,7 @@ Public tracking returns the current status and the timeline. It is cached in Red
 
 ## Tests
 
-The API Jest suite covers the ABAC policy, rider visibility regression (`rider-visibility.spec.ts`), delivery-area keywords, and attachment rules: 44 tests across four specs.
+The API Jest suite covers the ABAC policy, rider visibility regression (`rider-visibility.spec.ts`), the assignment lifecycle (`assignment-flow.spec.ts`), delivery-area keywords, and attachment rules: 78 tests across five suites.
 
 ```bash
 pnpm test
